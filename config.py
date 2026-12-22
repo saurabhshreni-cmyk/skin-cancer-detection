@@ -2,15 +2,28 @@ import os
 import torch
 
 # -------------------------
-# Required dataset paths
+# Project folder: always the folder this file is in
 # -------------------------
-ISIC2018_IMG_DIR = r"F:\SkinCancerProject\data\isic2018\images"
-ISIC2018_MASK_DIR = r"F:\SkinCancerProject\data\isic2018\masks"
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-ISIC2020_IMG_DIR = r"F:\SkinCancerProject\data\isic2020\images"
-ISIC2020_CSV = r"F:\SkinCancerProject\data\isic2020\train.csv"
+# -------------------------
+# Dataset paths
+# If the drive letter or data folder changes, edit DATA_ROOT only.
+# -------------------------
+DATA_ROOT = r"F:\SkinCancerProject\data"
 
-PROJECT_ROOT = r"C:\Users\Saurabh\Desktop\PE2_Project"
+ISIC2018_IMG_DIR = os.path.join(DATA_ROOT, "isic2018", "images")
+ISIC2018_MASK_DIR = os.path.join(DATA_ROOT, "isic2018", "masks")
+
+ISIC2020_IMG_DIR = os.path.join(DATA_ROOT, "isic2020", "images")
+ISIC2020_CSV = os.path.join(DATA_ROOT, "isic2020", "train.csv")
+
+# Official ISIC 2020 metadata (patient_id, age, sex, body site, target).
+# Kept in the project (data/ is git-ignored) so it works without the external drive.
+ISIC2020_METADATA_CSV = os.path.join(
+    PROJECT_ROOT, "data", "isic2020", "ISIC_2020_Training_GroundTruth_v2.csv"
+)
+
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")
 CHECKPOINT_DIR = os.path.join(PROJECT_ROOT, "checkpoints")
 
@@ -53,6 +66,7 @@ RUN_FULL_IMAGE_BASELINE = True
 ROI_OUTPUT_DIR = os.path.join(OUTPUT_DIR, "roi_crops")
 FIGURE_DIR = os.path.join(OUTPUT_DIR, "figures")
 REPORT_DIR = os.path.join(OUTPUT_DIR, "reports")
+ISIC2020_SPLIT_CSV = os.path.join(REPORT_DIR, "isic2020_patient_split.csv")
 
 # -------------------------
 # Checkpoint names (.pth)

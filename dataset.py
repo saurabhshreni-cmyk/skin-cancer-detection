@@ -62,22 +62,30 @@ def _resolve_image_path(root_dir: str, image_id: str) -> Optional[str]:
     return None
 
 
+def load_isic2020_table(csv_path: str) -> pd.DataFrame:
+    """Read an ISIC 2020 CSV. The official file calls the ID column 'image_name';
+    this project calls it 'isic_id', so rename it here in one place."""
+    if not os.path.isfile(csv_path):
+        raise FileNotFoundError(f"CSV not found: {csv_path}")
+
+    df = pd.read_csv(csv_path)
+    if "isic_id" not in df.columns:
+        df = df.rename(columns={"image_name": "isic_id"})
+    for column in ("isic_id", "target"):
+        if column not in df.columns:
+            raise ValueError(f"Expected '{column}' column in classification CSV")
+    return df
+
+
 def build_isic2020_records(
     csv_path: str,
     image_root: str,
     use_crops: bool = False,
     crop_root: Optional[str] = None,
 ) -> List[Dict]:
-    if not os.path.isfile(csv_path):
-        raise FileNotFoundError(f"CSV not found: {csv_path}")
+    df = load_isic2020_table(csv_path)
     if not os.path.isdir(image_root):
         raise FileNotFoundError(f"Image root not found: {image_root}")
-
-    df = pd.read_csv(csv_path)
-    if "isic_id" not in df.columns:
-        raise ValueError("Expected 'isic_id' column in classification CSV")
-    if "target" not in df.columns:
-        raise ValueError("Expected 'target' column in classification CSV")
 
     records: List[Dict] = []
     missing_count = 0
