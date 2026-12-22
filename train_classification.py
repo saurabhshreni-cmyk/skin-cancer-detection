@@ -5,7 +5,7 @@ It never loads the test patients: see generate_evaluation_plots.py --final-test.
 """
 import logging
 import os
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -64,6 +64,19 @@ def get_pos_weight(records: List[Dict], device: torch.device):
     positives = max(labels.sum(), 1)
     negatives = max(len(labels) - positives, 1)
     return torch.tensor([negatives / positives], dtype=torch.float32, device=device)
+
+
+def get_imbalance_handling(
+    method: str, records: List[Dict], device: torch.device
+) -> Tuple[Optional[WeightedRandomSampler], Optional[torch.Tensor]]:
+    """Return (sampler, pos_weight). At most one is set, so imbalance is corrected once."""
+    if method == "sampler":
+        return get_train_sampler(records), None
+    if method == "pos_weight":
+        return None, get_pos_weight(records, device)
+    if method == "none":
+        return None, None
+    raise ValueError(f"IMBALANCE_METHOD must be 'sampler', 'pos_weight' or 'none', not '{method}'")
 
 
 def run_epoch(model, loader, criterion, optimizer, device, train=True):
@@ -179,11 +192,15 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
         return_id=True,
     )
 
-    train_sampler = get_train_sampler(train_records)
+    train_sampler, pos_weight = get_imbalance_handling(
+        config.IMBALANCE_METHOD, train_records, device
+    )
+    LOGGER.info("%s class imbalance method: %s", suffix, config.IMBALANCE_METHOD)
     train_loader = DataLoader(
         train_ds,
         batch_size=config.BATCH_SIZE,
         sampler=train_sampler,
+        shuffle=train_sampler is None,  # the sampler already picks images at random
         num_workers=config.NUM_WORKERS,
     )
     val_loader = DataLoader(
@@ -198,11 +215,7 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
 
     model = build_classifier(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=config.LR)
-    if config.USE_POS_WEIGHT:
-        pos_weight = get_pos_weight(train_records, device)
-        criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-    else:
-        criterion = nn.BCEWithLogitsLoss()
+    criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
     best_val_loss = float("inf")
     patience_counter = 0
@@ -317,7 +330,7 @@ def main():
         report_path = os.path.join(config.CLF_RUN_DIR, "training", "validation_metrics.csv")
         rows = []
         for name, metrics in results.items():
-            row = {"experiment": name}
+            row = {"experiment": name, "imbalance_method": config.IMBALANCE_METHOD}
             row.update(metrics)
             rows.append(row)
         import pandas as pd

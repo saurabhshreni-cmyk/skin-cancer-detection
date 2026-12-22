@@ -54,7 +54,14 @@ UNET_INIT_FEATURES = 32
 # -------------------------
 CLF_VAL_SPLIT = 0.2  # Old image-level split; only audit_metadata.py still uses it
 CLF_THRESHOLD = 0.5
-USE_POS_WEIGHT = True
+
+# How to handle having far more benign than malignant images. Pick one:
+#   "sampler"    - show malignant images more often, so batches are about half malignant
+#   "pos_weight" - show images as they are, but make malignant mistakes cost more
+#   "none"       - no correction
+# Using the first two together would correct the same imbalance twice.
+# Change CLF_RUN_NAME too when you try another method.
+IMBALANCE_METHOD = "sampler"
 
 # Comparison track
 RUN_ROI_EXPERIMENT = True
