@@ -1,6 +1,6 @@
 """Train the ROI and full-image classifiers on the saved patient-level split.
 
-Learns from the train patients and picks the best epoch on the validation patients.
+Learns from the train patients and keeps the epoch with the best validation PR-AUC.
 It never loads the test patients: see generate_evaluation_plots.py --final-test.
 """
 import logging
@@ -169,10 +169,76 @@ def load_train_val_records(use_crops: bool) -> Tuple[List[Dict], List[Dict]]:
     return train_records, val_records
 
 
+def fit(model, train_loader, val_loader, criterion, optimizer, ckpt_path, suffix, device):
+    """Train, keeping the epoch with the highest validation PR-AUC.
+
+    Stops early when PR-AUC has not improved for more than PATIENCE epochs in a row.
+    """
+    best_pr_auc = float("-inf")
+    patience_counter = 0
+    best_metrics = None
+    best_y_true = None
+    best_y_prob = None
+    history = {
+        "train_loss": [],
+        "val_loss": [],
+        "train_accuracy": [],
+        "val_accuracy": [],
+        "train_f1": [],
+        "val_f1": [],
+        "val_pr_auc": [],
+    }
+
+    for epoch in range(1, config.EPOCHS + 1):
+        train_metrics, _, _ = run_epoch(model, train_loader, criterion, optimizer, device, train=True)
+        val_metrics, y_true, y_prob = run_epoch(model, val_loader, criterion, optimizer, device, train=False)
+
+        LOGGER.info(
+            "[%s] Epoch %d/%d | train_loss=%.4f val_loss=%.4f val_acc=%.4f val_prec=%.4f val_rec=%.4f val_f1=%.4f val_auc=%.4f val_pr_auc=%.4f",
+            suffix,
+            epoch,
+            config.EPOCHS,
+            train_metrics["loss"],
+            val_metrics["loss"],
+            val_metrics["accuracy"],
+            val_metrics["precision"],
+            val_metrics["recall"],
+            val_metrics["f1"],
+            val_metrics["roc_auc"],
+            val_metrics["pr_auc"],
+        )
+
+        history["train_loss"].append(train_metrics["loss"])
+        history["val_loss"].append(val_metrics["loss"])
+        history["train_accuracy"].append(train_metrics["accuracy"])
+        history["val_accuracy"].append(val_metrics["accuracy"])
+        history["train_f1"].append(train_metrics["f1"])
+        history["val_f1"].append(val_metrics["f1"])
+        history["val_pr_auc"].append(val_metrics["pr_auc"])
+
+        if val_metrics["pr_auc"] > best_pr_auc:
+            best_pr_auc = val_metrics["pr_auc"]
+            patience_counter = 0
+            save_state_dict(model, ckpt_path)
+            best_metrics = val_metrics
+            best_y_true = y_true
+            best_y_prob = y_prob
+            LOGGER.info("[%s] Best model saved (val PR-AUC %.4f): %s", suffix, best_pr_auc, ckpt_path)
+        else:
+            patience_counter += 1
+            if patience_counter > config.PATIENCE:
+                LOGGER.info("[%s] Early stopping at epoch %d", suffix, epoch)
+                break
+
+    return best_metrics, best_y_true, best_y_prob, history
+
+
 def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.device):
     train_records, val_records = load_train_val_records(use_crops)
     if not train_records or not val_records:
         raise ValueError(f"No train or validation images found for experiment: {suffix}")
+    if len({r["label"] for r in val_records}) < 2:
+        raise ValueError("Validation needs benign and malignant images to measure PR-AUC")
     LOGGER.info("%s split -> train: %d | val: %d", suffix, len(train_records), len(val_records))
 
     train_ds = ISIC2020Dataset(
@@ -217,59 +283,9 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
     optimizer = torch.optim.Adam(model.parameters(), lr=config.LR)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
-    best_val_loss = float("inf")
-    patience_counter = 0
-    best_metrics = None
-    best_y_true = None
-    best_y_prob = None
-    history = {
-        "train_loss": [],
-        "val_loss": [],
-        "train_accuracy": [],
-        "val_accuracy": [],
-        "train_f1": [],
-        "val_f1": [],
-    }
-
-    for epoch in range(1, config.EPOCHS + 1):
-        train_metrics, _, _ = run_epoch(model, train_loader, criterion, optimizer, device, train=True)
-        val_metrics, y_true, y_prob = run_epoch(model, val_loader, criterion, optimizer, device, train=False)
-
-        LOGGER.info(
-            "[%s] Epoch %d/%d | train_loss=%.4f val_loss=%.4f val_acc=%.4f val_prec=%.4f val_rec=%.4f val_f1=%.4f val_auc=%.4f",
-            suffix,
-            epoch,
-            config.EPOCHS,
-            train_metrics["loss"],
-            val_metrics["loss"],
-            val_metrics["accuracy"],
-            val_metrics["precision"],
-            val_metrics["recall"],
-            val_metrics["f1"],
-            val_metrics["roc_auc"],
-        )
-
-        history["train_loss"].append(train_metrics["loss"])
-        history["val_loss"].append(val_metrics["loss"])
-        history["train_accuracy"].append(train_metrics["accuracy"])
-        history["val_accuracy"].append(val_metrics["accuracy"])
-        history["train_f1"].append(train_metrics["f1"])
-        history["val_f1"].append(val_metrics["f1"])
-
-        if val_metrics["loss"] < best_val_loss:
-            best_val_loss = val_metrics["loss"]
-            patience_counter = 0
-            save_state_dict(model, ckpt_path)
-            best_metrics = val_metrics
-            best_y_true = y_true
-            best_y_prob = y_prob
-            LOGGER.info("[%s] Best model saved: %s", suffix, ckpt_path)
-        else:
-            patience_counter += 1
-            if patience_counter > config.PATIENCE:
-                LOGGER.info("[%s] Early stopping at epoch %d", suffix, epoch)
-                break
-
+    best_metrics, best_y_true, best_y_prob, history = fit(
+        model, train_loader, val_loader, criterion, optimizer, ckpt_path, suffix, device
+    )
     model = load_state_dict(model, ckpt_path, device)
 
     figure_dir = os.path.join(config.CLF_RUN_DIR, "training")

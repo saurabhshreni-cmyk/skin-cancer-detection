@@ -13,6 +13,7 @@ from albumentations.pytorch import ToTensorV2
 from sklearn.metrics import (
     accuracy_score,
     auc,
+    average_precision_score,
     confusion_matrix,
     f1_score,
     precision_recall_curve,
@@ -138,6 +139,8 @@ def compute_classification_metrics(y_true, y_prob, threshold: float = 0.5) -> Di
         metrics["roc_auc"] = roc_auc_score(y_true, y_prob)
     except ValueError:
         metrics["roc_auc"] = float("nan")
+    # PR-AUC (average precision): how well malignant images are ranked above benign ones
+    metrics["pr_auc"] = average_precision_score(y_true, y_prob) if y_true.any() else float("nan")
     return metrics
 
 
@@ -197,7 +200,7 @@ def plot_precision_recall_curve(y_true, y_prob, save_path: str, title: str):
         return
 
     precision, recall, _ = precision_recall_curve(y_true, y_prob)
-    pr_auc = auc(recall, precision)
+    pr_auc = average_precision_score(y_true, y_prob)  # same number as in the metrics files
 
     plt.plot(recall, precision, linewidth=2, label=f"PR AUC = {pr_auc:.4f}")
     plt.title(title)
