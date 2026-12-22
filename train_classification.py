@@ -1,7 +1,7 @@
 """Train the ROI and full-image classifiers on the saved patient-level split.
 
 Learns from the train patients and keeps the epoch with the best validation PR-AUC.
-It never loads the test patients: see generate_evaluation_plots.py --final-test.
+It never loads the test patients: only final_test.py scores them.
 """
 import logging
 import os

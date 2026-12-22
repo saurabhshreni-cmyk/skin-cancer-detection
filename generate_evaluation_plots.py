@@ -1,7 +1,6 @@
-"""Score the trained classifiers and draw their plots, without retraining.
+"""Score the trained classifiers on validation patients and draw their plots, without retraining.
 
-Normal use scores the validation patients. Add --final-test once, at the very end,
-to score the test patients. No other script in this project scores them.
+It never scores the test patients. Only final_test.py does that, once.
 """
 import argparse
 import logging
@@ -45,17 +44,6 @@ def build_classifier(device: torch.device):
     in_features = model.classifier[1].in_features
     model.classifier[1] = nn.Linear(in_features, 1)
     return model.to(device)
-
-
-def choose_split(argv: Optional[List[str]] = None) -> str:
-    """Use validation patients, unless --final-test is typed on the command line."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--final-test",
-        action="store_true",
-        help="Score the test patients. Do this once, after all tuning is finished.",
-    )
-    return "test" if parser.parse_args(argv).final_test else "val"
 
 
 def load_records(split: str, use_crops: bool) -> List[Dict]:
@@ -176,18 +164,14 @@ def generate_for_experiment(
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    split = choose_split(argv)
+    # No options: this makes the old --final-test command stop with an error
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    split = "val"
     setup_logging()
     set_seed(config.SEED)
     device = get_device(config.DEVICE)
 
-    folder_name = "final_test" if split == "test" else "evaluation_val"
-    output_dir = os.path.join(config.CLF_RUN_DIR, folder_name)
-    if split == "test":
-        if config.LIMIT is not None:
-            raise ValueError("Set LIMIT = None in config.py: the final test must use every test image.")
-        if os.path.exists(output_dir):
-            raise FileExistsError(f"The final test has already been run. Results: {output_dir}")
+    output_dir = os.path.join(config.CLF_RUN_DIR, "evaluation_val")
     refuse_to_overwrite([output_dir])
 
     # (name, checkpoint, uses ROI crops), only for the experiments switched on in config

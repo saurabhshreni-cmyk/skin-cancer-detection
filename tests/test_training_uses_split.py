@@ -94,10 +94,7 @@ class SavedSplitIsUsedTests(unittest.TestCase):
         self.assertEqual({r["isic_id"] for r in val_records}, self.ids["val"])
         self.assertEqual(set(self.looked_up) & self.ids["test"], set())
 
-    def test_evaluation_uses_validation_unless_final_test_is_requested(self):
-        self.assertEqual(evaluation.choose_split([]), "val")
-        self.assertEqual(evaluation.choose_split(["--final-test"]), "test")
-
+    def test_evaluation_looks_for_validation_images_only(self):
         evaluation.load_records("val", use_crops=False)
         self.assertEqual(set(self.looked_up), self.ids["val"])
 
@@ -117,24 +114,6 @@ class NothingIsOverwrittenTests(unittest.TestCase):
                 with self.assertRaisesRegex(FileExistsError, "CLF_RUN_NAME"):
                     training.main()
             run_experiment.assert_not_called()
-
-    def test_final_test_cannot_be_run_twice(self):
-        with tempfile.TemporaryDirectory() as folder:
-            os.makedirs(os.path.join(folder, "final_test"))
-            with patch.object(config, "CLF_RUN_DIR", folder), patch.object(
-                evaluation, "generate_for_experiment"
-            ) as generate:
-                with self.assertRaisesRegex(FileExistsError, "already been run"):
-                    evaluation.main(["--final-test"])
-            generate.assert_not_called()
-
-    def test_final_test_refuses_to_score_only_part_of_the_test_set(self):
-        with patch.object(config, "LIMIT", 1000), patch.object(
-            evaluation, "generate_for_experiment"
-        ) as generate:
-            with self.assertRaisesRegex(ValueError, "LIMIT"):
-                evaluation.main(["--final-test"])
-        generate.assert_not_called()
 
     def test_first_result_is_saved_even_if_the_second_model_crashes(self):
         with tempfile.TemporaryDirectory() as folder:

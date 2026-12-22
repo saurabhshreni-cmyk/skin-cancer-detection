@@ -2,7 +2,7 @@
 
 Trains both classifiers for one epoch on tiny random images in a temporary folder, then
 scores the dummy validation images. It checks that the code runs, not how good a model is.
-It never uses the real images or the real split, and never runs --final-test.
+It never uses the real images or the real split, and never runs the final test.
 
 Run from the project folder with:  python -m unittest discover -s tests -v
 """

@@ -1,0 +1,22 @@
+{
+  "main_model": "combined_logistic_regression",
+  "thresholds": {
+    "combined_logistic_regression": 0.013777,
+    "roi_image_model": 0.0004124250262975,
+    "metadata_logistic_regression": 0.0108380755802615
+  },
+  "image_run": "patient_split_v2_lowlr",
+  "fitted_on": {
+    "split": "val",
+    "images": 4963,
+    "patients": 304,
+    "malignant": 87
+  },
+  "scikit_learn": "1.7.2",
+  "sha256": {
+    "image_model": "9dfe6190d1891f50aa7b7006dc615f69907e3edda5d30533cdf4e48b1bb1b245",
+    "fitted_models": "6402e74b97050330a980bab83e8c16ac089b51c9f435b8618c86810b4be81e06",
+    "patient_split": "568405334b396fc9580803f8e3a96ba0778b610ef6a37b1e3aa0c68d5fece530",
+    "metadata": "a1c7c97c59e5f49232dfe3b6f6817efaaee5dbf9bcb4ce584c1889e641be5c4e"
+  }
+}

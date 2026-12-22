@@ -48,14 +48,19 @@ def add_features(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def load_train_val() -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Load the train and validation rows. Each patient is in one split, so image counts
-    are the same as in the full dataset."""
+def load_split_rows(names: List[str]) -> pd.DataFrame:
+    """Load the metadata of the named splits only. Each patient is in one split, so image
+    counts are the same as in the full dataset."""
     split = pd.read_csv(config.ISIC2020_SPLIT_CSV)[["isic_id", "split"]]
-    split = split[split["split"].isin(["train", "val"])]
+    split = split[split["split"].isin(names)]
     metadata = load_isic2020_table(config.ISIC2020_METADATA_CSV)
     columns = ["isic_id", "patient_id", "target", AGE] + CATEGORIES
-    table = add_features(metadata[columns].merge(split, on="isic_id", validate="one_to_one"))
+    return add_features(metadata[columns].merge(split, on="isic_id", validate="one_to_one"))
+
+
+def load_train_val() -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Load the train and validation rows."""
+    table = load_split_rows(["train", "val"])
     return table[table["split"] == "train"], table[table["split"] == "val"]
 
 

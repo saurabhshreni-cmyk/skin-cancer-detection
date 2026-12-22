@@ -45,18 +45,22 @@ METRICS = {"roc_auc": roc_auc_score, "pr_auc": average_precision_score}
 N_RESAMPLES = 1000
 
 
-def check_validation_only(image_ids: List[str]) -> None:
-    """Stop unless these are exactly the validation images in the saved split."""
+def check_exact_split(image_ids: List[str], split_name: str) -> None:
+    """Stop unless these are exactly the images of that split in the saved split file."""
     split = pd.read_csv(config.ISIC2020_SPLIT_CSV)
-    if sorted(image_ids) != sorted(split.loc[split["split"] == "val", "isic_id"]):
-        raise ValueError("The scored images are not exactly the validation images")
+    if sorted(image_ids) != sorted(split.loc[split["split"] == split_name, "isic_id"]):
+        raise ValueError(f"The scored images are not exactly the '{split_name}' images")
 
 
-def score_roi_model() -> pd.DataFrame:
-    """Score every validation crop with the current run's saved ROI model."""
-    records = load_records("val", use_crops=True)
+def check_validation_only(image_ids: List[str]) -> None:
+    check_exact_split(image_ids, "val")
+
+
+def score_crops(split_name: str, checkpoint: str) -> pd.DataFrame:
+    """Score every ROI crop of one split with a saved image model."""
+    records = load_records(split_name, use_crops=True)
     image_ids = [record["isic_id"] for record in records]
-    check_validation_only(image_ids)
+    check_exact_split(image_ids, split_name)
     device = get_device(config.DEVICE)
     dataset = ISIC2020Dataset(
         config.ISIC2020_SPLIT_CSV,
@@ -65,9 +69,14 @@ def score_roi_model() -> pd.DataFrame:
         transform=get_classification_transforms(config.IMAGE_SIZE, train=False),
         strict=True,
     )
-    model = load_state_dict(build_classifier(device), config.CLF_ROI_RUN_CKPT, device)
+    model = load_state_dict(build_classifier(device), checkpoint, device)
     _, scores = collect_predictions(model, DataLoader(dataset, batch_size=config.BATCH_SIZE), device)
     return pd.DataFrame({"isic_id": image_ids, ROI: scores})
+
+
+def score_roi_model() -> pd.DataFrame:
+    """Score every validation crop with the current run's saved ROI model."""
+    return score_crops("val", config.CLF_ROI_RUN_CKPT)
 
 
 def score_metadata_models(train: pd.DataFrame, val: pd.DataFrame) -> Dict[str, np.ndarray]:
