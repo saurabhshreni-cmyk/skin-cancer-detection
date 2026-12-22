@@ -17,6 +17,8 @@ ISIC2018_MASK_DIR = os.path.join(DATA_ROOT, "isic2018", "masks")
 
 ISIC2020_IMG_DIR = os.path.join(DATA_ROOT, "isic2020", "images")
 ISIC2020_CSV = os.path.join(DATA_ROOT, "isic2020", "train.csv")
+# Full-size photos. ISIC2020_IMG_DIR holds small 224x224 copies of these.
+ISIC2020_ORIGINALS_ZIP = os.path.join(os.path.dirname(DATA_ROOT), "raw", "ISIC2020.zip")
 
 # Official ISIC 2020 metadata (patient_id, age, sex, body site, target).
 # Kept in the project (data/ is git-ignored) so it works without the external drive.

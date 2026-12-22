@@ -58,7 +58,7 @@ age, sex or body site. The test results below do not describe its predictions.
 - Target: binary label (`0 = benign`, `1 = malignant`)
 - Used for classification models
 - 33,126 images from 2,056 patients, 584 of them malignant (1.76%)
-- Split by patient, so nobody appears in two sets:
+- Split by patient ID, so no ID appears in two sets (see [Image Audit](#image-audit) for one limit):
 
 | Split | Images | Patients | Malignant |
 |---|---|---|---|
@@ -131,11 +131,52 @@ claim about which is better.
 
 ---
 
+## Image Audit
+
+`audit_images.py` checked all 33,126 original ISIC 2020 photos. It changed no model, split or score.
+
+**Files**
+
+- The metadata, the split file, the originals and the 224x224 copies used by this project all name
+  the same 33,126 images. No photo is damaged.
+- The 224x224 copies are centre crops, so the outer edges of most photos were cut off before
+  training (about a third of the width in a typical photo). The ROI crops were made from these copies.
+
+**Duplicates**
+
+| Finding | Pairs | Cross train/validation/test |
+|---|---|---|
+| Identical files on ISIC's official list | 425 | 0 |
+| Identical files **not** on the list | 8 | 0 |
+| Practically identical, not on the list | 1 | 0 |
+| Same patient, overlapping or repeat photos of the same skin (automatic match) | 92 | 0 |
+| Same lesion under **two different patient IDs** (confirmed by eye) | 10 | 0 |
+
+- **Five people seem to have two patient IDs each.** Their photos show the same lesions, and age and
+  sex agree. All ten IDs are in the training set, so they do not affect the validation or test scores.
+- **No duplicate was found across train, validation and test.** The strongest matches between
+  different patients were checked by eye. The ones that crossed sets shared only the printed ruler,
+  hairs or a similar-looking mole.
+
+**Limits**
+
+- This does not prove that no duplicates remain. On 240 photos edited on purpose (cropped, turned,
+  mirrored or darkened), the search recognised 66-95% automatically, depending on the edit, and
+  78-97% when pairs marked "check by eye" are included.
+- It is weaker at finding a *new* photo of the same lesion taken at another time, so other people
+  with two IDs could remain, including across sets.
+- Only the strongest matches were checked by eye, by an AI assistant and not by a dermatologist.
+- The duplicates were left in the data, so those images count twice within their own set.
+
+---
+
 ### Future Improvements
 
 - Retrain the full-image model on the patient-level split and compare it with ROI crops
 - Switch the app to a model trained on the patient-level split
 - Reduce overfitting in the image model
+- Merge the patient IDs that belong to one person before making any new split
+- Keep the whole photo instead of a centre crop
 - Attention U-Net / DeepLabV3+ for stronger segmentation
 - Test-time augmentation and model ensembling
 - External dataset validation
@@ -178,6 +219,7 @@ skin-cancer-detection/
 ├── train_segmentation.py                 # Train segmentation model
 ├── train_classification.py               # Train classification model
 ├── audit_metadata.py                     # Metadata report and patient-overlap check
+├── audit_images.py                       # Damaged-photo and duplicate check
 ├── make_patient_split.py                 # 70/15/15 split by patient
 ├── metadata_baseline.py                  # Age, sex and body site only
 ├── compare_validation.py                 # Image model vs metadata, validation only
