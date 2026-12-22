@@ -93,20 +93,19 @@ def build_isic2020_records(
         df = df[df["split"] == split]
         if df.empty:
             raise ValueError(f"No rows for split '{split}' in {csv_path}")
-    if not os.path.isdir(image_root):
-        raise FileNotFoundError(f"Image root not found: {image_root}")
+    if use_crops and crop_root is None:
+        raise ValueError("crop_root is required when use_crops=True")
+    # Only check the folder that is used, so ROI crops work without the external drive
+    folder = crop_root if use_crops else image_root
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(f"Image folder not found: {folder}")
 
     records: List[Dict] = []
     missing_count = 0
     for _, row in df.iterrows():
         image_id = str(row["isic_id"])
         label = int(row["target"])
-        if use_crops:
-            if crop_root is None:
-                raise ValueError("crop_root is required when use_crops=True")
-            image_path = _resolve_image_path(crop_root, image_id)
-        else:
-            image_path = _resolve_image_path(image_root, image_id)
+        image_path = _resolve_image_path(folder, image_id)
         if image_path is None:
             missing_count += 1
             continue

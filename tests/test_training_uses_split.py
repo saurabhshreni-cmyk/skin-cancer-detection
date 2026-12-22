@@ -41,6 +41,32 @@ class SplitFilterTests(unittest.TestCase):
             self.build("isic_id,target\nA,0\n", "train")
 
 
+class ImageFolderTests(unittest.TestCase):
+    """The original photos live on an external drive; the ROI crops are on this PC."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.crops = folder.name
+        self.missing = os.path.join(folder.name, "unplugged_drive")
+        self.csv = os.path.join(folder.name, "split.csv")
+        with open(self.csv, "w", encoding="utf-8") as f:
+            f.write("isic_id,target,split\nA,0,train\n")
+        open(os.path.join(self.crops, "A.jpg"), "w").close()
+
+    def test_crops_load_when_the_original_photos_are_not_connected(self):
+        records = build_isic2020_records(self.csv, self.missing, use_crops=True, crop_root=self.crops)
+        self.assertEqual([r["image_path"] for r in records], [os.path.join(self.crops, "A.jpg")])
+
+    def test_full_images_still_need_the_original_photos(self):
+        with self.assertRaisesRegex(FileNotFoundError, "unplugged_drive"):
+            build_isic2020_records(self.csv, self.missing, use_crops=False, crop_root=self.crops)
+
+    def test_missing_crop_folder_gives_clear_error(self):
+        with self.assertRaisesRegex(FileNotFoundError, "unplugged_drive"):
+            build_isic2020_records(self.csv, self.crops, use_crops=True, crop_root=self.missing)
+
+
 class SavedSplitIsUsedTests(unittest.TestCase):
     """Uses the real saved split and records every image the code looks for."""
 

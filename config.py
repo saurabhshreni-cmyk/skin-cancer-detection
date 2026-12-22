@@ -65,7 +65,7 @@ IMBALANCE_METHOD = "sampler"
 
 # Comparison track
 RUN_ROI_EXPERIMENT = True
-RUN_FULL_IMAGE_BASELINE = True
+RUN_FULL_IMAGE_BASELINE = False  # Needs the external drive. Set to True to train on full images
 
 # -------------------------
 # Output structure
