@@ -52,7 +52,7 @@ def count_patient_labels(df: pd.DataFrame) -> Dict[str, int]:
 
 
 def measure_original_split(df: pd.DataFrame) -> Dict[str, float]:
-    """Repeat the split from train_classification.py and count shared patients.
+    """Repeat the old image-level split from train_classification.py and count shared patients.
 
     APPROXIMATE: assumes every CSV row had an image, in the same order as the old CSV.
     """

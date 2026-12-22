@@ -1,7 +1,7 @@
 import logging
 import os
 import random
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import albumentations as A
 import cv2
@@ -32,6 +32,15 @@ def setup_logging(level=logging.INFO):
 
 def ensure_dir(path: str):
     os.makedirs(path, exist_ok=True)
+
+
+def refuse_to_overwrite(paths: List[str]) -> None:
+    """Stop before any work starts if one of these files or folders already exists."""
+    existing = [path for path in paths if os.path.exists(path)]
+    if existing:
+        raise FileExistsError(
+            f"Not overwriting: {existing}. For a new run, change CLF_RUN_NAME in config.py."
+        )
 
 
 def set_seed(seed: int = 42):

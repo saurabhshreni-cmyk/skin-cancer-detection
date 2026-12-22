@@ -82,8 +82,17 @@ def build_isic2020_records(
     image_root: str,
     use_crops: bool = False,
     crop_root: Optional[str] = None,
+    split: Optional[str] = None,
 ) -> List[Dict]:
+    """List the images to use. If split is given ('train', 'val' or 'test'), rows from
+    the other splits are dropped first, so their images are never looked for."""
     df = load_isic2020_table(csv_path)
+    if split is not None:
+        if "split" not in df.columns:
+            raise ValueError(f"No 'split' column in {csv_path}")
+        df = df[df["split"] == split]
+        if df.empty:
+            raise ValueError(f"No rows for split '{split}' in {csv_path}")
     if not os.path.isdir(image_root):
         raise FileNotFoundError(f"Image root not found: {image_root}")
 
@@ -104,10 +113,11 @@ def build_isic2020_records(
         records.append({"isic_id": image_id, "image_path": image_path, "label": label})
 
     LOGGER.info(
-        "ISIC2020 records loaded: %d | missing images skipped: %d | use_crops=%s",
+        "ISIC2020 records loaded: %d | missing images skipped: %d | use_crops=%s | split=%s",
         len(records),
         missing_count,
         use_crops,
+        split,
     )
     return records
 

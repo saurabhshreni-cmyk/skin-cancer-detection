@@ -52,7 +52,7 @@ UNET_INIT_FEATURES = 32
 # -------------------------
 # Classification settings
 # -------------------------
-CLF_VAL_SPLIT = 0.2
+CLF_VAL_SPLIT = 0.2  # Old image-level split; only audit_metadata.py still uses it
 CLF_THRESHOLD = 0.5
 USE_POS_WEIGHT = True
 
@@ -68,11 +68,21 @@ FIGURE_DIR = os.path.join(OUTPUT_DIR, "figures")
 REPORT_DIR = os.path.join(OUTPUT_DIR, "reports")
 ISIC2020_SPLIT_CSV = os.path.join(REPORT_DIR, "isic2020_patient_split.csv")
 
+# Name of the current classification run. Every new checkpoint, figure and report uses it.
+# Change it before training again: the scripts refuse to overwrite an existing run.
+CLF_RUN_NAME = "patient_split_v1"
+CLF_RUN_DIR = os.path.join(OUTPUT_DIR, CLF_RUN_NAME)
+
 # -------------------------
 # Checkpoint names (.pth)
 # -------------------------
 SEG_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "unet_best.pth")
 SEG_LAST_CKPT = os.path.join(CHECKPOINT_DIR, "unet_last.pth")
 
+# Original classifiers (old image-level split). predict.py and app.py still use these.
 CLF_ROI_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "efficientnet_b0_roi_best.pth")
 CLF_FULL_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "efficientnet_b0_full_best.pth")
+
+# New classifiers (patient-level split)
+CLF_ROI_RUN_CKPT = os.path.join(CHECKPOINT_DIR, f"efficientnet_b0_roi_{CLF_RUN_NAME}.pth")
+CLF_FULL_RUN_CKPT = os.path.join(CHECKPOINT_DIR, f"efficientnet_b0_full_{CLF_RUN_NAME}.pth")

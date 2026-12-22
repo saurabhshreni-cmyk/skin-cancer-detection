@@ -77,7 +77,7 @@ class SplitLogicTests(unittest.TestCase):
 
 
 class SavedSplitTests(unittest.TestCase):
-    """Checks the saved split CSV. train_classification.py does not read it yet."""
+    """Checks the saved split CSV, which training and evaluation both read."""
 
     @classmethod
     def setUpClass(cls):

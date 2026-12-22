@@ -1,12 +1,16 @@
+"""Train the ROI and full-image classifiers on the saved patient-level split.
+
+Learns from the train patients and picks the best epoch on the validation patients.
+It never loads the test patients: see generate_evaluation_plots.py --final-test.
+"""
 import logging
 import os
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
-from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, WeightedRandomSampler
 from torchvision.models import EfficientNet_B0_Weights, efficientnet_b0
 from tqdm import tqdm
@@ -25,6 +29,7 @@ from utils import (
     plot_precision_recall_curve,
     plot_roc_curve,
     plot_training_history,
+    refuse_to_overwrite,
     save_state_dict,
     set_seed,
     setup_logging,
@@ -136,29 +141,29 @@ def save_gradcam_examples(model, dataset, device, save_path, num_samples: int = 
     plt.close()
 
 
-def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.device):
-    records = build_isic2020_records(
-        csv_path=config.ISIC2020_CSV,
-        image_root=config.ISIC2020_IMG_DIR,
-        use_crops=use_crops,
-        crop_root=config.ROI_OUTPUT_DIR if use_crops else None,
+def load_train_val_records(use_crops: bool) -> Tuple[List[Dict], List[Dict]]:
+    """Load only the train and validation images. LIMIT applies to each split separately."""
+    train_records, val_records = (
+        build_isic2020_records(
+            csv_path=config.ISIC2020_SPLIT_CSV,
+            image_root=config.ISIC2020_IMG_DIR,
+            use_crops=use_crops,
+            crop_root=config.ROI_OUTPUT_DIR if use_crops else None,
+            split=split,
+        )[: config.LIMIT]
+        for split in ("train", "val")
     )
-    if config.LIMIT is not None:
-        records = records[: config.LIMIT]
-    if len(records) < 2:
-        raise ValueError(f"Not enough records for experiment: {suffix}")
+    return train_records, val_records
 
-    labels = [r["label"] for r in records]
-    train_records, val_records = train_test_split(
-        records,
-        test_size=config.CLF_VAL_SPLIT,
-        random_state=config.SEED,
-        stratify=labels,
-    )
+
+def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.device):
+    train_records, val_records = load_train_val_records(use_crops)
+    if not train_records or not val_records:
+        raise ValueError(f"No train or validation images found for experiment: {suffix}")
     LOGGER.info("%s split -> train: %d | val: %d", suffix, len(train_records), len(val_records))
 
     train_ds = ISIC2020Dataset(
-        csv_path=config.ISIC2020_CSV,
+        csv_path=config.ISIC2020_SPLIT_CSV,
         image_root=config.ISIC2020_IMG_DIR,
         records=train_records,
         transform=get_classification_transforms(config.IMAGE_SIZE, train=True),
@@ -166,7 +171,7 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
         return_id=True,
     )
     val_ds = ISIC2020Dataset(
-        csv_path=config.ISIC2020_CSV,
+        csv_path=config.ISIC2020_SPLIT_CSV,
         image_root=config.ISIC2020_IMG_DIR,
         records=val_records,
         transform=get_classification_transforms(config.IMAGE_SIZE, train=False),
@@ -254,7 +259,9 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
 
     model = load_state_dict(model, ckpt_path, device)
 
-    cm_path = os.path.join(config.FIGURE_DIR, f"confusion_matrix_{suffix}.png")
+    figure_dir = os.path.join(config.CLF_RUN_DIR, "training")
+    ensure_dir(figure_dir)
+    cm_path = os.path.join(figure_dir, f"confusion_matrix_{suffix}.png")
     plot_confusion_matrix(
         y_true=best_y_true,
         y_prob=best_y_prob,
@@ -263,15 +270,15 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
         title=f"Confusion Matrix ({suffix})",
     )
 
-    roc_path = os.path.join(config.FIGURE_DIR, f"roc_curve_{suffix}.png")
-    pr_path = os.path.join(config.FIGURE_DIR, f"precision_recall_curve_{suffix}.png")
+    roc_path = os.path.join(figure_dir, f"roc_curve_{suffix}.png")
+    pr_path = os.path.join(figure_dir, f"precision_recall_curve_{suffix}.png")
     plot_roc_curve(best_y_true, best_y_prob, roc_path, f"ROC Curve ({suffix})")
     plot_precision_recall_curve(best_y_true, best_y_prob, pr_path, f"Precision-Recall Curve ({suffix})")
 
-    history_prefix = os.path.join(config.FIGURE_DIR, f"training_{suffix}")
+    history_prefix = os.path.join(figure_dir, f"training_{suffix}")
     plot_training_history(history, history_prefix)
 
-    gradcam_path = os.path.join(config.FIGURE_DIR, f"gradcam_{suffix}.png")
+    gradcam_path = os.path.join(figure_dir, f"gradcam_{suffix}.png")
     save_gradcam_examples(model, val_ds, device, gradcam_path, num_samples=4)
     return best_metrics
 
@@ -282,10 +289,8 @@ def main():
     device = get_device(config.DEVICE)
     LOGGER.info("Using device: %s", device)
 
+    refuse_to_overwrite([config.CLF_RUN_DIR, config.CLF_ROI_RUN_CKPT, config.CLF_FULL_RUN_CKPT])
     ensure_dir(config.CHECKPOINT_DIR)
-    ensure_dir(config.OUTPUT_DIR)
-    ensure_dir(config.FIGURE_DIR)
-    ensure_dir(config.REPORT_DIR)
 
     results = {}
     if config.RUN_ROI_EXPERIMENT:
@@ -295,7 +300,7 @@ def main():
             )
         results["roi"] = run_experiment(
             use_crops=True,
-            ckpt_path=config.CLF_ROI_BEST_CKPT,
+            ckpt_path=config.CLF_ROI_RUN_CKPT,
             suffix="roi",
             device=device,
         )
@@ -303,13 +308,13 @@ def main():
     if config.RUN_FULL_IMAGE_BASELINE:
         results["full"] = run_experiment(
             use_crops=False,
-            ckpt_path=config.CLF_FULL_BEST_CKPT,
+            ckpt_path=config.CLF_FULL_RUN_CKPT,
             suffix="full",
             device=device,
         )
 
     if results:
-        report_path = os.path.join(config.REPORT_DIR, "comparison_metrics.csv")
+        report_path = os.path.join(config.CLF_RUN_DIR, "training", "validation_metrics.csv")
         rows = []
         for name, metrics in results.items():
             row = {"experiment": name}
@@ -318,7 +323,7 @@ def main():
         import pandas as pd
 
         pd.DataFrame(rows).to_csv(report_path, index=False)
-        LOGGER.info("Comparison metrics saved: %s", report_path)
+        LOGGER.info("Validation metrics saved: %s", report_path)
 
 
 if __name__ == "__main__":
