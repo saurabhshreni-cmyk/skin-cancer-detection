@@ -54,6 +54,7 @@ UNET_INIT_FEATURES = 32
 # -------------------------
 CLF_VAL_SPLIT = 0.2  # Old image-level split; only audit_metadata.py still uses it
 CLF_THRESHOLD = 0.5
+CLF_LR = 3e-5  # One tenth of LR, to reduce overfitting. The U-Net still uses LR
 
 # How to handle having far more benign than malignant images. Pick one:
 #   "sampler"    - show malignant images more often, so batches are about half malignant
@@ -77,7 +78,7 @@ ISIC2020_SPLIT_CSV = os.path.join(REPORT_DIR, "isic2020_patient_split.csv")
 
 # Name of the current classification run. Every new checkpoint, figure and report uses it.
 # Change it before training again: the scripts refuse to overwrite an existing run.
-CLF_RUN_NAME = "patient_split_v1"
+CLF_RUN_NAME = "patient_split_v2_lowlr"
 CLF_RUN_DIR = os.path.join(OUTPUT_DIR, CLF_RUN_NAME)
 
 # -------------------------

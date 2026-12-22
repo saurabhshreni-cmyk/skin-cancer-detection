@@ -280,7 +280,7 @@ def run_experiment(use_crops: bool, ckpt_path: str, suffix: str, device: torch.d
     LOGGER.info("%s sanity shapes | images=%s labels=%s", suffix, tuple(x0.shape), tuple(y0.shape))
 
     model = build_classifier(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=config.LR)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config.CLF_LR)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
 
     best_metrics, best_y_true, best_y_prob, history = fit(
