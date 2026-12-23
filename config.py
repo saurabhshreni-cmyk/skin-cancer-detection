@@ -89,7 +89,7 @@ CLF_RUN_DIR = os.path.join(OUTPUT_DIR, CLF_RUN_NAME)
 SEG_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "unet_best.pth")
 SEG_LAST_CKPT = os.path.join(CHECKPOINT_DIR, "unet_last.pth")
 
-# Original classifiers (old image-level split). predict.py and app.py still use these.
+# Original classifiers (old image-level split). Nothing uses them any more.
 CLF_ROI_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "efficientnet_b0_roi_best.pth")
 CLF_FULL_BEST_CKPT = os.path.join(CHECKPOINT_DIR, "efficientnet_b0_full_best.pth")
 

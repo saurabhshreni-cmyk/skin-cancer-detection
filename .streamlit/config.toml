@@ -1,0 +1,10 @@
+[server]
+maxUploadSize = 25
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Visitors see a short message. Details go to the server log only.
+showErrorDetails = "none"
+toolbarMode = "minimal"

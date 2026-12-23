@@ -1,250 +1,281 @@
+"""Score one photo with the frozen setup from final_test_setup.json. Nothing is saved.
+
+    photo -> centre square -> 384x384 -> 224x224 -> U-Net crop -> v2 image model -> image score
+    image score + age, sex, body site -> frozen logistic regression -> compare with threshold
+
+The photo is prepared the same way as the training images. This only loads the frozen files:
+nothing is trained or fitted here. app.py uses the same code.
+
+    python predict.py --image_path photo.jpg --age 50 --sex female --site torso
+
+Research demo only. It is not a diagnosis.
+"""
 import argparse
+import hashlib
+import io
+import json
 import logging
 import os
+import threading
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import cv2
-import matplotlib.pyplot as plt
+import joblib
 import numpy as np
+import pandas as pd
+import sklearn
 import torch
 import torch.nn as nn
-from torchvision.models import EfficientNet_B0_Weights, efficientnet_b0
+from PIL import Image
+from torchvision.models import efficientnet_b0
 
 import config
 from model_unet import UNet
 from utils import (
     GradCAM,
     create_roi_crop,
-    ensure_dir,
     get_classification_transforms,
-    get_device,
     get_segmentation_transforms,
-    load_state_dict,
     overlay_cam_on_image,
-    set_seed,
     setup_logging,
 )
 
-
 LOGGER = logging.getLogger(__name__)
 
+SETUP_PATH = os.path.join(config.PROJECT_ROOT, "final_test_setup.json")
+FITTED_MODELS = os.path.join(config.CHECKPOINT_DIR, "final_models_v1.joblib")
+# final_test_setup.json does not list the U-Net, because the final test used saved crops
+UNET_SHA256 = "fb1a4a60de185be770b111570da1091ad6d5e4d07846ffea7e71aa6571e80a4d"
 
-def build_classifier(device: torch.device):
-    model = efficientnet_b0(weights=EfficientNet_B0_Weights.DEFAULT)
-    in_features = model.classifier[1].in_features
-    model.classifier[1] = nn.Linear(in_features, 1)
-    return model.to(device)
-
-
-def build_unet(device: torch.device):
-    model = UNet(in_channels=3, out_channels=1, init_features=config.UNET_INIT_FEATURES)
-    return model.to(device)
-
-
-def denormalize_image(image_t: torch.Tensor) -> np.ndarray:
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    image_np = image_t.permute(1, 2, 0).cpu().numpy()
-    image_np = image_np * std + mean
-    image_np = np.clip(image_np, 0, 1)
-    return (image_np * 255).astype(np.uint8)
+SITE = "anatom_site_general_challenge"
+# How the 224x224 training copies were made. Worked out by comparing them with the original
+# photos: this recipe gives the same pixels (see check_app_scores.py).
+FIRST_SIZE = 384
+JPEG_QUALITY = 95
+MIN_SIDE = FIRST_SIZE  # smaller photos would have to be enlarged
+MAX_PIXELS = 30_000_000  # the largest ISIC 2020 photo has 24 million; limits memory use
+MAX_AGE = 120
 
 
-@torch.no_grad()
-def predict_with_classifier(
-    model: torch.nn.Module,
-    image_rgb: np.ndarray,
-    cls_transform,
-    device: torch.device,
-):
-    x = cls_transform(image=image_rgb)["image"].unsqueeze(0).to(device)
-    logits = model(x)
-    prob = torch.sigmoid(logits).item()
-    pred = int(prob >= config.CLF_THRESHOLD)
-    return pred, prob, x.squeeze(0).cpu()
+class PhotoError(ValueError):
+    """A problem with the uploaded photo, worded so it can be shown to the user."""
 
 
-def gradcam_overlay(
-    model: torch.nn.Module,
-    image_tensor: torch.Tensor,
-    image_rgb_for_overlay: np.ndarray,
-    device: torch.device,
-):
-    x = image_tensor.unsqueeze(0).to(device)
-    cam_generator = GradCAM(model, model.features[-1])
-    cam = cam_generator(x)
-    return overlay_cam_on_image(image_rgb_for_overlay, cam)
+class Prediction(NamedTuple):
+    flagged: bool
+    combined_score: float  # a ranking score, not a probability of cancer
+    image_score: float
+    threshold: float
+    lesion_found: bool  # False means the U-Net found nothing, so the centre was used
+    photo: np.ndarray  # the 224x224 photo the models saw
+    crop: np.ndarray
+    heatmap: np.ndarray
 
 
-@torch.no_grad()
-def predict_mask(unet: torch.nn.Module, image_rgb: np.ndarray, device: torch.device) -> np.ndarray:
-    seg_tf = get_segmentation_transforms(config.IMAGE_SIZE, train=False)
-    x = seg_tf(image=image_rgb)["image"].unsqueeze(0).to(device)
-    logits = unet(x)
-    mask_small = torch.sigmoid(logits).squeeze().cpu().numpy()
-    h, w = image_rgb.shape[:2]
-    return cv2.resize(mask_small, (w, h), interpolation=cv2.INTER_LINEAR)
+# ---------- Preparing the photo ----------
+def read_photo(data: bytes) -> np.ndarray:
+    """Turn an uploaded file into an RGB picture, without writing it to disk."""
+    unreadable = "This file could not be read as a JPG or PNG photo."
+    try:
+        opened = Image.open(io.BytesIO(data), formats=["JPEG", "PNG"])
+        width, height = opened.size  # known before the pixels are read
+    except Exception as error:
+        raise PhotoError(unreadable) from error
+    if min(width, height) < MIN_SIDE:
+        raise PhotoError(f"The photo is too small. Each side needs at least {MIN_SIDE} pixels.")
+    if width * height > MAX_PIXELS:
+        raise PhotoError("The photo is too large. Please use one under 30 megapixels.")
+    try:
+        opened.load()  # fails on a cut-off file, which OpenCV might fill with grey
+    except Exception as error:
+        raise PhotoError(unreadable) from error
+    opened.close()
+    # OpenCV's pixels are the ones used, as in training
+    photo = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    if photo is None:
+        raise PhotoError(unreadable)
+    return cv2.cvtColor(photo, cv2.COLOR_BGR2RGB)
 
 
-def save_roi_panel(
-    save_path: str,
-    original_rgb: np.ndarray,
-    mask_prob: np.ndarray,
-    crop_rgb: np.ndarray,
-    overlay_rgb: np.ndarray,
-    pred_label: int,
-    pred_prob: float,
-):
-    plt.figure(figsize=(14, 4))
-    plt.subplot(1, 4, 1)
-    plt.imshow(original_rgb)
-    plt.title("Original")
-    plt.axis("off")
-
-    plt.subplot(1, 4, 2)
-    plt.imshow(mask_prob, cmap="gray")
-    plt.title("Predicted Mask")
-    plt.axis("off")
-
-    plt.subplot(1, 4, 3)
-    plt.imshow(crop_rgb)
-    plt.title("ROI Crop")
-    plt.axis("off")
-
-    plt.subplot(1, 4, 4)
-    plt.imshow(overlay_rgb)
-    label_name = "Malignant" if pred_label == 1 else "Benign"
-    plt.title(f"Grad-CAM\n{label_name}: {pred_prob:.4f}")
-    plt.axis("off")
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=150)
-    plt.close()
+def through_jpeg(picture: np.ndarray) -> np.ndarray:
+    """Compress and reopen in memory, because the training pictures were stored as JPEG."""
+    bgr = cv2.cvtColor(picture, cv2.COLOR_RGB2BGR)
+    data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])[1]
+    return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
 
 
-def save_full_panel(
-    save_path: str,
-    original_rgb: np.ndarray,
-    overlay_rgb: np.ndarray,
-    pred_label: int,
-    pred_prob: float,
-):
-    plt.figure(figsize=(8, 4))
-    plt.subplot(1, 2, 1)
-    plt.imshow(original_rgb)
-    plt.title("Original")
-    plt.axis("off")
+def prepare_photo(photo: np.ndarray) -> np.ndarray:
+    """Cut out the centre square and shrink it to 224x224 exactly like the training copies.
 
-    plt.subplot(1, 2, 2)
-    plt.imshow(overlay_rgb)
-    label_name = "Malignant" if pred_label == 1 else "Benign"
-    plt.title(f"Grad-CAM\n{label_name}: {pred_prob:.4f}")
-    plt.axis("off")
-
-    plt.tight_layout()
-    plt.savefig(save_path, dpi=150)
-    plt.close()
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Run single-image prediction for skin cancer pipeline."
+    The same amount is trimmed from both sides, so an odd-sized photo keeps one extra column.
+    """
+    height, width = photo.shape[:2]
+    trim = abs(width - height) // 2
+    if width > height:
+        square = photo[:, trim : width - trim]
+    else:
+        square = photo[trim : height - trim, :]
+    middle = cv2.resize(square, (FIRST_SIZE, FIRST_SIZE), interpolation=cv2.INTER_AREA)
+    small = Image.fromarray(through_jpeg(middle)).resize(
+        (config.IMAGE_SIZE, config.IMAGE_SIZE), Image.Resampling.LANCZOS
     )
-    parser.add_argument("--image_path", type=str, required=True, help="Path to input dermoscopic image.")
-    parser.add_argument(
-        "--mode",
-        type=str,
-        default="roi",
-        choices=["roi", "full", "both"],
-        help="Prediction mode: roi (segmentation+crop), full (full-image classifier), or both.",
+    return through_jpeg(np.asarray(small))
+
+
+# ---------- Patient details ----------
+def patient_row(
+    age: Optional[float], sex: Optional[str], site: Optional[str], image_score: float
+) -> pd.DataFrame:
+    """One row with the columns the frozen model was fitted on. None means unknown."""
+    safe = min(max(float(image_score), 1e-6), 1 - 1e-6)  # same limits as combined_model.py
+    return pd.DataFrame(
+        {
+            "age_approx": [np.nan if age is None else float(age)],
+            "sex": pd.Series([np.nan if sex is None else sex], dtype=object),
+            SITE: pd.Series([np.nan if site is None else site], dtype=object),
+            "age_missing": [int(age is None)],
+            "sex_missing": [int(sex is None)],
+            "site_missing": [int(site is None)],
+            "image_log_odds": [np.log(safe / (1 - safe))],
+        }
     )
-    parser.add_argument(
-        "--save_dir",
-        type=str,
-        default=config.FIGURE_DIR,
-        help="Directory where prediction figures are saved.",
-    )
-    parser.add_argument(
-        "--prefix",
-        type=str,
-        default=None,
-        help="Optional output filename prefix. Default uses input image name.",
-    )
-    return parser.parse_args()
 
 
-def main():
-    setup_logging()
-    set_seed(config.SEED)
-    args = parse_args()
-    device = get_device(config.DEVICE)
-    ensure_dir(args.save_dir)
+# ---------- The frozen models ----------
+def read_checked(path: str, expected_sha256: str) -> io.BytesIO:
+    """Read a model file, and stop if it is not exactly the frozen one."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Model file not found: {path}")
+    with open(path, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError(f"This is not the frozen model file: {path}")
+    return io.BytesIO(data)
 
-    if not os.path.isfile(args.image_path):
-        raise FileNotFoundError(f"Input image not found: {args.image_path}")
 
-    image_bgr = cv2.imread(args.image_path, cv2.IMREAD_COLOR)
-    if image_bgr is None:
-        raise ValueError(f"Failed to read image: {args.image_path}")
-    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+class FrozenPipeline:
+    """Loads the frozen models once and scores photos with them."""
 
-    base_name = os.path.splitext(os.path.basename(args.image_path))[0]
-    prefix = args.prefix if args.prefix else base_name
+    def __init__(self, device: Optional[torch.device] = None) -> None:
+        with open(SETUP_PATH, encoding="utf-8") as f:
+            setup = json.load(f)
+        if sklearn.__version__ != setup["scikit_learn"]:
+            raise ValueError(f"The models need scikit-learn {setup['scikit_learn']}")
+        # The CPU gives the same scores on a laptop and on the web server. The GPU's faster,
+        # less exact mode changed image scores slightly.
+        self.device = device or torch.device("cpu")
+        self.main_model = setup["main_model"]
+        self.threshold = setup["thresholds"][self.main_model]
 
-    cls_tf = get_classification_transforms(config.IMAGE_SIZE, train=False)
+        checkpoint = os.path.join(
+            config.CHECKPOINT_DIR, f"efficientnet_b0_roi_{setup['image_run']}.pth"
+        )
+        self.unet = self._load(
+            UNet(in_channels=3, out_channels=1, init_features=config.UNET_INIT_FEATURES),
+            read_checked(config.SEG_BEST_CKPT, UNET_SHA256),
+        )
+        classifier = efficientnet_b0(weights=None)  # our own weights replace all of these
+        classifier.classifier[1] = nn.Linear(classifier.classifier[1].in_features, 1)
+        self.classifier = self._load(
+            classifier, read_checked(checkpoint, setup["sha256"]["image_model"])
+        )
+        # The fingerprint is checked first: opening an unknown joblib file could run code
+        fitted = read_checked(FITTED_MODELS, setup["sha256"]["fitted_models"])
+        self.combined = joblib.load(fitted)[self.main_model]
+        self._gradcam = GradCAM(self.classifier, self.classifier.features[-1])
+        # One photo at a time: Grad-CAM keeps its state in the model, and it limits memory use
+        self._lock = threading.Lock()
 
-    if args.mode in ["roi", "both"]:
-        if not os.path.isfile(config.SEG_BEST_CKPT):
-            raise FileNotFoundError(f"Segmentation checkpoint not found: {config.SEG_BEST_CKPT}")
-        if not os.path.isfile(config.CLF_ROI_BEST_CKPT):
-            raise FileNotFoundError(f"ROI classifier checkpoint not found: {config.CLF_ROI_BEST_CKPT}")
+    def _load(self, model: nn.Module, data: io.BytesIO) -> nn.Module:
+        model.load_state_dict(torch.load(data, map_location="cpu", weights_only=True))
+        return model.to(self.device).eval()
 
-        unet = build_unet(device)
-        unet = load_state_dict(unet, config.SEG_BEST_CKPT, device)
+    def filled_in(self) -> Dict[str, object]:
+        """The values the frozen model uses when age, sex or body site is unknown."""
+        parts = self.combined["prepare"].named_transformers_
+        sex, site = parts["category"]["fill"].statistics_
+        return {"age": float(parts["age"]["fill"].statistics_[0]), "sex": sex, "site": site}
 
-        roi_clf = build_classifier(device)
-        roi_clf = load_state_dict(roi_clf, config.CLF_ROI_BEST_CKPT, device)
+    def choices(self) -> Tuple[List[str], List[str]]:
+        """The sexes and body sites the frozen model knows."""
+        encoder = self.combined["prepare"].named_transformers_["category"]["encode"]
+        return tuple(list(names) for names in encoder.categories_)
 
-        mask_prob = predict_mask(unet, image_rgb, device)
-        crop_rgb, crop_meta = create_roi_crop(
-            image_rgb=image_rgb,
-            mask_prob=mask_prob,
+    def find_lesion(self, photo: np.ndarray) -> Tuple[np.ndarray, bool]:
+        """Crop the lesion the same way as train_segmentation.py made the training crops."""
+        batch = get_segmentation_transforms(config.IMAGE_SIZE, train=False)(image=photo)["image"]
+        with torch.no_grad():
+            mask = torch.sigmoid(self.unet(batch.unsqueeze(0).to(self.device)))
+        crop, details = create_roi_crop(
+            image_rgb=photo,
+            mask_prob=mask.squeeze().cpu().numpy(),
             threshold=config.MASK_THRESHOLD,
             margin_ratio=config.ROI_MARGIN_RATIO,
             output_size=config.IMAGE_SIZE,
         )
-        pred, prob, crop_tensor = predict_with_classifier(roi_clf, crop_rgb, cls_tf, device)
-        crop_rgb_norm = denormalize_image(crop_tensor)
-        overlay = gradcam_overlay(roi_clf, crop_tensor, crop_rgb_norm, device)
+        return through_jpeg(crop), details["status"] == "roi_bbox"
 
-        save_path = os.path.join(args.save_dir, f"{prefix}_prediction_roi.png")
-        save_roi_panel(save_path, image_rgb, mask_prob, crop_rgb, overlay, pred, prob)
-        LOGGER.info(
-            "ROI prediction | label=%s prob=%.4f | crop_status=%s | saved=%s",
-            "malignant" if pred == 1 else "benign",
-            prob,
-            crop_meta.get("status", "unknown"),
-            save_path,
+    def score_crop(self, crop: np.ndarray) -> float:
+        with torch.no_grad():
+            return float(torch.sigmoid(self.classifier(self._to_batch(crop))).item())
+
+    def _to_batch(self, crop: np.ndarray) -> torch.Tensor:
+        transform = get_classification_transforms(config.IMAGE_SIZE, train=False)
+        return transform(image=crop)["image"].unsqueeze(0).to(self.device)
+
+    def combine(
+        self, image_score: float, age: Optional[float], sex: Optional[str], site: Optional[str]
+    ) -> float:
+        if age is not None and not 0 <= age <= MAX_AGE:  # also refuses "not a number"
+            raise ValueError(f"Age must be between 0 and {MAX_AGE}")
+        sexes, sites = self.choices()
+        if (sex is not None and sex not in sexes) or (site is not None and site not in sites):
+            raise ValueError(f"Sex must be one of {sexes} and body site one of {sites}")
+        return float(self.combined.predict_proba(patient_row(age, sex, site, image_score))[0, 1])
+
+    def _predict_prepared(
+        self, photo: np.ndarray, age: Optional[float], sex: Optional[str], site: Optional[str]
+    ) -> Prediction:
+        """Score a photo that is already a 224x224 centre square."""
+        crop, found = self.find_lesion(photo)
+        image_score = self.score_crop(crop)
+        heatmap = overlay_cam_on_image(crop, self._gradcam(self._to_batch(crop)))
+        combined = self.combine(image_score, age, sex, site)
+        return Prediction(
+            combined >= self.threshold, combined, image_score, self.threshold,
+            found, photo, crop, heatmap,
         )
 
-    if args.mode in ["full", "both"]:
-        if not os.path.isfile(config.CLF_FULL_BEST_CKPT):
-            raise FileNotFoundError(f"Full-image classifier checkpoint not found: {config.CLF_FULL_BEST_CKPT}")
+    def predict(
+        self,
+        data: bytes,
+        age: Optional[float] = None,
+        sex: Optional[str] = None,
+        site: Optional[str] = None,
+    ) -> Prediction:
+        """Score an uploaded photo from its raw bytes."""
+        with self._lock:
+            return self._predict_prepared(prepare_photo(read_photo(data)), age, sex, site)
 
-        full_clf = build_classifier(device)
-        full_clf = load_state_dict(full_clf, config.CLF_FULL_BEST_CKPT, device)
 
-        pred, prob, image_tensor = predict_with_classifier(full_clf, image_rgb, cls_tf, device)
-        image_rgb_norm = denormalize_image(image_tensor)
-        overlay = gradcam_overlay(full_clf, image_tensor, image_rgb_norm, device)
-
-        save_path = os.path.join(args.save_dir, f"{prefix}_prediction_full.png")
-        save_full_panel(save_path, image_rgb, overlay, pred, prob)
-        LOGGER.info(
-            "Full prediction | label=%s prob=%.4f | saved=%s",
-            "malignant" if pred == 1 else "benign",
-            prob,
-            save_path,
-        )
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description="Score one photo with the frozen setup.")
+    parser.add_argument("--image_path", required=True, help="a dermoscopic photo")
+    parser.add_argument("--age", type=float, help="leave out if unknown")
+    parser.add_argument("--sex", help="female or male; leave out if unknown")
+    parser.add_argument("--site", help="body site, for example torso; leave out if unknown")
+    options = parser.parse_args(argv)
+    setup_logging()
+    with open(options.image_path, "rb") as f:
+        data = f.read()
+    result = FrozenPipeline().predict(data, options.age, options.sex, options.site)
+    LOGGER.info(
+        "%s | combined score %.6f, threshold %.6f | image score %.6f | research demo, not a diagnosis",
+        "FLAGGED FOR REVIEW" if result.flagged else "NOT FLAGGED",
+        result.combined_score,
+        result.threshold,
+        result.image_score,
+    )
 
 
 if __name__ == "__main__":

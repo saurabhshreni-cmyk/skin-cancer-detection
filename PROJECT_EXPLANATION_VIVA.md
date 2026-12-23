@@ -59,9 +59,9 @@ At the frozen threshold of 0.013777:
   no saved log and it was not re-measured.
 
 ### Which model the Streamlit app uses
-**Not the tested ones.** The app loads the original April 2026 classifiers, `efficientnet_b0_roi_best.pth`
-(default) and `efficientnet_b0_full_best.pth`, with a threshold of 0.5 and no metadata. They were trained
-on the old split with patient leakage, so do not quote the test scores for the app.
+**The tested one.** The app loads the frozen setup: U-Net crop, image model v2, then the combined logistic
+regression with a threshold of 0.013777. On 60 validation photos its picture and crop matched the training
+files exactly, and all 60 got the same flag. It says "flagged for review" or "not flagged", never a diagnosis.
 
 ---
 
@@ -87,7 +87,8 @@ on the old split with patient leakage, so do not quote the test scores for the a
 - `combined_model.py`: Compare image, metadata and combined models on validation patients.
 - `freeze_final_model.py`: Fit the final models once on validation and freeze them.
 - `final_test.py`: Score the test patients once.
-- `app.py` / `predict.py`: The demo. It still uses the original classifiers.
+- `app.py` / `predict.py`: The demo. It uses the frozen setup from the final test and saves nothing.
+- `check_app_scores.py`: Checks the app against saved validation scores.
 
 ## Key features used (say this clearly in viva)
 - **BCE + Dice combined loss** for segmentation.
@@ -333,7 +334,7 @@ Traceability of ROI generation status for each image (success/fallback/skip).
 EfficientNet pretrained backbone expects it; improves optimization.
 
 15. **How would you improve this project further?**  
-Retrain the full-image model for a fair comparison, reduce overfitting, move the app to a newer model, and test on data from another source.
+Retrain the full-image model for a fair comparison, reduce overfitting, and test on data from another source.
 
 16. **What was wrong with your first evaluation?**  
 I split by image, so about 99.8% of validation patients also had images in training (approximate, from rebuilding the split). I rebuilt it by patient and added a test that fails if a patient leaks.
@@ -360,7 +361,7 @@ The models and thresholds were frozen in a Git commit first. The test script che
 - All patients come from ISIC 2020, so results elsewhere may differ.
 - One training run per setting, so another random seed could give different scores.
 - The image model still overfits.
-- The app uses older models that have no trustworthy score.
+- In the app, an unknown age is treated as 50 and an unknown sex as male, which is a guess.
 - Single backbone choice (EfficientNet-B0) may not be optimal for all settings.
 - Center-crop fallback may miss lesion in rare edge cases.
 - No hospital deployment calibration or prospective clinical testing.
@@ -370,7 +371,6 @@ The models and thresholds were frozen in a Git commit first. The test script che
 - Test additional backbones and ensemble methods.
 - Use uncertainty estimation for safer decision support.
 - Validate on external cohorts and different acquisition devices.
-- Move the app to a model trained on the patient-level split.
 
 ---
 

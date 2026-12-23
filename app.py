@@ -1,223 +1,148 @@
-import os
-import re
-import subprocess
-import sys
-import tempfile
-from pathlib import Path
+"""Streamlit demo of the frozen MelaNet setup.
+
+Photos are scored in memory by predict.py. This app writes no photo or result to disk.
+"""
+import logging
+from typing import Optional
 
 import streamlit as st
-from PIL import Image
+
+from predict import FrozenPipeline, PhotoError, Prediction
+
+LOGGER = logging.getLogger(__name__)
+
+UNKNOWN = "Unknown"
+AGES = [UNKNOWN, *range(15, 95, 5)]  # the frozen model was fitted on ages 15 to 90, in fives
+NOT_A_DIAGNOSIS = (
+    "**Research demo, not a diagnosis.** It can miss skin cancer and it raises many false "
+    "alarms. If a mole worries you, or is new or changing, see a doctor, whatever this page says."
+)
+ATTRIBUTION = """
+**Data.** The models were trained on images from the International Skin Imaging Collaboration (ISIC).
+
+- International Skin Imaging Collaboration. SIIM-ISIC 2020 Challenge Dataset.
+  [doi.org/10.34970/2020-ds01](https://doi.org/10.34970/2020-ds01) (2020).
+- ISIC 2018 Task 1: Codella et al., [arXiv:1902.03368](https://arxiv.org/abs/1902.03368), and
+  Tschandl et al., [doi.org/10.1038/sdata.2018.161](https://doi.org/10.1038/sdata.2018.161).
+
+**Licence.** The ISIC 2020 data is licensed under
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). The trained models are shared under
+the same licence, for **non-commercial use only**. ISIC and the image providers do not endorse this demo.
+"""
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent
-PREDICT_SCRIPT = PROJECT_ROOT / "predict.py"
-FIGURES_DIR = PROJECT_ROOT / "outputs" / "figures"
+@st.cache_resource(show_spinner="Loading the models...")
+def load_pipeline() -> FrozenPipeline:
+    return FrozenPipeline()
 
 
-def get_latest_image(pattern_suffix: str):
-    if not FIGURES_DIR.exists():
-        return None
-    candidates = [
-        p for p in FIGURES_DIR.glob(f"*{pattern_suffix}.png") if p.is_file()
-    ]
-    if not candidates:
-        return None
-    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return candidates[0]
+def small_text(place, text: str) -> None:
+    """Small text in the full text colour. st.caption is too faint in light mode."""
+    place.markdown(f":small[{text}]")
 
 
-def parse_predictions(log_text: str):
-    parsed = {"roi": None, "full": None}
-    roi_match = re.search(r"ROI prediction \| label=(\w+) prob=([0-9.]+)", log_text, re.IGNORECASE)
-    full_match = re.search(r"Full prediction \| label=(\w+) prob=([0-9.]+)", log_text, re.IGNORECASE)
-
-    if roi_match:
-        parsed["roi"] = {"label": roi_match.group(1).lower(), "prob_malignant": float(roi_match.group(2))}
-    if full_match:
-        parsed["full"] = {"label": full_match.group(1).lower(), "prob_malignant": float(full_match.group(2))}
-    return parsed
+def known(choice) -> Optional[object]:
+    return None if choice == UNKNOWN else choice
 
 
-def predicted_confidence(label: str, prob_malignant: float) -> float:
-    if label == "malignant":
-        return prob_malignant * 100.0
-    return (1.0 - prob_malignant) * 100.0
+def show_result(result: Prediction) -> None:
+    if result.flagged:
+        st.warning(
+            "### Flagged for review\nThe score is above the cut-off. This does **not** mean cancer: "
+            "in the final test, only about 1 in 22 flagged photos was malignant."
+        )
+    else:
+        st.info(
+            "### Not flagged\nThe score is below the cut-off. This does **not** mean the lesion is "
+            "safe: in the final test, 17 of 86 malignant photos were not flagged."
+        )
+    if not result.lesion_found:
+        st.warning("No lesion was found, so the centre of the photo was used. Treat this as unreliable.")
+
+    columns = st.columns(3)
+    for column, picture, text in (
+        (columns[0], result.photo, "What the model sees: the centre square"),
+        (columns[1], result.crop, "The area it scored"),
+        (columns[2], result.heatmap, "Grad-CAM: warmer areas raised the image score more"),
+    ):
+        column.image(picture)
+        small_text(column, text)
+    small_text(st, "Grad-CAM shows where the image model looked. It does not show that it is right.")
+
+    with st.expander("How this was decided"):
+        st.markdown(
+            f"- Combined score: **{result.combined_score:.4f}**\n"
+            f"- Cut-off: **{result.threshold:.6f}**, fixed before the final test\n"
+            "- The combined score uses the image, age, sex and body site.\n"
+            "- It is only for ranking photos. It is **not** the chance of having cancer."
+        )
 
 
-def render_prediction_text(label: str, prob_malignant: float):
-    is_malignant = label == "malignant"
-    color = "#d62728" if is_malignant else "#2e8b57"  # red / green
-    pretty_label = "MALIGNANT" if is_malignant else "BENIGN"
-    conf = predicted_confidence(label, prob_malignant)
-    st.markdown(
-        f"""
-        <div style="padding:10px 0 8px 0;">
-          <div style="font-size:30px; font-weight:800; color:{color};">
-            Prediction: {pretty_label}
-          </div>
-          <div style="font-size:20px; font-weight:600; color:#222;">
-            Confidence: {conf:.2f}%
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+def show_unknown_note(pipeline: FrozenPipeline, age, sex, site) -> None:
+    """Say plainly what the frozen model assumes for each unknown value."""
+    filled = pipeline.filled_in()
+    notes = []
+    if known(age) is None:
+        notes.append(f"age is treated as {filled['age']:.0f}")
+    if known(sex) is None:
+        notes.append(f"sex is treated as {filled['sex']}")
+    if known(site) is None:
+        notes.append(f"body site is treated as {filled['site']}, with a small adjustment")
+    if notes:
+        small_text(
+            st, "Unknown details: " + "; ".join(notes) + ". This makes the result less reliable."
+        )
 
 
-def split_roi_panel(panel_path: Path):
-    # ROI panel from predict.py has 4 columns:
-    # [Original | Predicted Mask | ROI Crop | Grad-CAM]
-    img = Image.open(panel_path).convert("RGB")
-    w, h = img.size
-    sw = w // 4
-    original = img.crop((0, 0, sw, h))
-    seg_preview = img.crop((sw, 0, 2 * sw, h))
-    gradcam = img.crop((3 * sw, 0, w, h))
-    return original, seg_preview, gradcam
+def main() -> None:
+    st.set_page_config(page_title="MelaNet research demo", layout="centered")
+    st.title("MelaNet: skin lesion research demo")
+    st.error(NOT_A_DIAGNOSIS)
 
+    try:
+        pipeline = load_pipeline()
+    except Exception:
+        LOGGER.exception("The models could not be loaded")
+        st.error("The models could not be loaded, so the demo is not available.")
+        st.stop()
 
-def split_full_panel(panel_path: Path):
-    # Full panel from predict.py has 2 columns:
-    # [Original | Grad-CAM]
-    img = Image.open(panel_path).convert("RGB")
-    w, h = img.size
-    sw = w // 2
-    original = img.crop((0, 0, sw, h))
-    gradcam = img.crop((sw, 0, w, h))
-    return original, gradcam
+    sexes, sites = pipeline.choices()
+    with st.form("details"):
+        uploaded = st.file_uploader(
+            "Dermoscopic photo (JPG or PNG), with the lesion near the centre",
+            type=["jpg", "jpeg", "png"],
+        )
+        small_text(
+            st,
+            "Use a close-up taken with a dermatoscope. The model has not learned ordinary phone photos. "
+            "Only the centre square is used. This app does not save your photo or the result.",
+        )
+        columns = st.columns(3)
+        age = columns[0].selectbox("Age (nearest 5)", AGES, index=None, placeholder="Choose")
+        sex = columns[1].selectbox("Sex", [UNKNOWN, *sexes], index=None, placeholder="Choose")
+        site = columns[2].selectbox("Body site", [UNKNOWN, *sites], index=None, placeholder="Choose")
+        submitted = st.form_submit_button("Check photo", type="primary")
 
-
-def run_prediction(image_path: str, mode: str):
-    cmd = [
-        sys.executable,
-        str(PREDICT_SCRIPT),
-        "--image_path",
-        image_path,
-        "--mode",
-        mode,
-    ]
-    completed = subprocess.run(
-        cmd,
-        cwd=str(PROJECT_ROOT),
-        capture_output=True,
-        text=True,
-    )
-    return completed
-
-
-def main():
-    st.set_page_config(page_title="Skin Cancer Detection", layout="wide")
-    st.title("Skin Cancer Detection")
-
-    st.sidebar.header("Settings")
-    mode = st.sidebar.selectbox("Prediction Mode", ["roi", "full", "both"], index=0)
-
-    uploaded_file = st.file_uploader(
-        "Upload dermoscopic image (JPG/PNG)",
-        type=["jpg", "jpeg", "png"],
-    )
-
-    if uploaded_file is not None:
-        preview = Image.open(uploaded_file).convert("RGB")
-        st.image(preview, caption="Uploaded Image", use_container_width=True)
-
-    if st.button("Run Prediction", type="primary"):
-        if uploaded_file is None:
-            st.error("Please upload an image first.")
-            return
-
-        FIGURES_DIR.mkdir(parents=True, exist_ok=True)
-
-        suffix = Path(uploaded_file.name).suffix.lower()
-        if suffix not in {".jpg", ".jpeg", ".png"}:
-            suffix = ".jpg"
-
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp.write(uploaded_file.getbuffer())
-            temp_image_path = tmp.name
-
-        try:
-            with st.spinner("Running inference..."):
-                result = run_prediction(temp_image_path, mode)
-
-            logs = (result.stdout or "") + "\n" + (result.stderr or "")
-            if result.returncode != 0:
-                st.error("Prediction failed. See details below:")
-                st.code(logs)
-                return
-
-            st.success("Prediction completed successfully.")
-            parsed = parse_predictions(logs)
-
-            roi_img_path = get_latest_image("_prediction_roi")
-            full_img_path = get_latest_image("_prediction_full")
-
-            if mode == "roi":
-                st.subheader("ROI Prediction")
-                if roi_img_path is not None:
-                    roi_pred = parsed.get("roi")
-                    if roi_pred is not None:
-                        render_prediction_text(roi_pred["label"], roi_pred["prob_malignant"])
-                    original, seg_preview, gradcam = split_roi_panel(roi_img_path)
-                    st.markdown("**Original Image**")
-                    st.image(original, use_container_width=True)
-                    st.markdown("**Grad-CAM**")
-                    st.image(gradcam, use_container_width=True)
-                    st.markdown("**Segmentation Preview (small)**")
-                    st.image(seg_preview, width=220)
-                else:
-                    st.warning("ROI prediction image not found in outputs/figures.")
-            elif mode == "full":
-                st.subheader("Full Image Prediction")
-                if full_img_path is not None:
-                    full_pred = parsed.get("full")
-                    if full_pred is not None:
-                        render_prediction_text(full_pred["label"], full_pred["prob_malignant"])
-                    original, gradcam = split_full_panel(full_img_path)
-                    st.markdown("**Original Image**")
-                    st.image(original, use_container_width=True)
-                    st.markdown("**Grad-CAM**")
-                    st.image(gradcam, use_container_width=True)
-                else:
-                    st.warning("Full prediction image not found in outputs/figures.")
-            else:
-                st.subheader("ROI vs Full Image Comparison")
-                st.write("")
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.markdown("### ROI Output")
-                    if roi_img_path is not None:
-                        roi_pred = parsed.get("roi")
-                        if roi_pred is not None:
-                            render_prediction_text(roi_pred["label"], roi_pred["prob_malignant"])
-                        original, seg_preview, gradcam = split_roi_panel(roi_img_path)
-                        st.markdown("**Original Image**")
-                        st.image(original, use_container_width=True)
-                        st.markdown("**Grad-CAM**")
-                        st.image(gradcam, use_container_width=True)
-                        st.markdown("**Segmentation Preview (small)**")
-                        st.image(seg_preview, width=200)
-                    else:
-                        st.warning("ROI prediction image not found.")
-                with col2:
-                    st.markdown("### Full Image Output")
-                    if full_img_path is not None:
-                        full_pred = parsed.get("full")
-                        if full_pred is not None:
-                            render_prediction_text(full_pred["label"], full_pred["prob_malignant"])
-                        original, gradcam = split_full_panel(full_img_path)
-                        st.markdown("**Original Image**")
-                        st.image(original, use_container_width=True)
-                        st.markdown("**Grad-CAM**")
-                        st.image(gradcam, use_container_width=True)
-                    else:
-                        st.warning("Full prediction image not found.")
-
-        finally:
+    if submitted:
+        if uploaded is None:
+            st.error("Please add a photo first.")
+        elif None in (age, sex, site):
+            st.error("Please choose an age, sex and body site, or pick Unknown.")
+        else:
             try:
-                os.remove(temp_image_path)
-            except OSError:
-                pass
+                with st.spinner("Checking the photo..."):
+                    result = pipeline.predict(uploaded.getvalue(), known(age), known(sex), known(site))
+            except PhotoError as error:
+                st.error(str(error))
+            except Exception:  # details go to the log, not to the visitor
+                LOGGER.exception("The photo could not be scored")
+                st.error("Something went wrong while checking this photo.")
+            else:
+                show_result(result)
+                show_unknown_note(pipeline, age, sex, site)
+
+    with st.expander("About the data, licence and limits"):
+        st.markdown(ATTRIBUTION)
 
 
 if __name__ == "__main__":
