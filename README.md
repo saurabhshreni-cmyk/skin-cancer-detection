@@ -28,6 +28,8 @@ This project presents an end-to-end deep learning pipeline for skin lesion analy
 ## Demo Features
 
 - Upload a dermoscopic photo (JPG or PNG) and choose age, sex and body site, or "Unknown"
+- Or choose **Try a sample photo**: two ISIC validation photos with their details filled in. They are
+  chosen examples, not a measure of accuracy
 - Shows **flagged for review** or **not flagged**, with a Grad-CAM heatmap
 - Photos and results are handled in memory and are not saved by the app
 
@@ -204,7 +206,8 @@ Use Python 3.10, 3.11 or 3.12. The three model files the app needs are in `check
 `requirements-train.txt`.
 
 **Streamlit Community Cloud:** choose Python 3.10, 3.11 or 3.12 in the advanced settings. The pinned
-PyTorch version is not available for newer ones.
+PyTorch version is not available for newer ones. In a clean install on Windows, the app used about
+550 MB of memory and peaked at about 700 MB on a 24-megapixel photo. Linux servers may differ.
 
 ---
 
@@ -239,6 +242,7 @@ skin-cancer-detection/
 ├── freeze_final_model.py                 # Fit once on validation and freeze
 ├── final_test.py                         # The one-time final test
 ├── final_test_setup.json                 # Frozen thresholds and file fingerprints
+├── samples/                              # Two ISIC photos for the demo, with credits
 ├── tests/                                # Automated tests
 ├── generate_evaluation_plots.py          # Validation ROC/PR/CM/Grad-CAM plots
 ├── requirements.txt                      # Pinned versions for the app
@@ -272,7 +276,11 @@ skin-cancer-detection/
 - **ISIC 2018:** Codella et al., https://arxiv.org/abs/1902.03368, and Tschandl et al.,
   https://doi.org/10.1038/sdata.2018.161.
 
-The dataset images and patient table are not in this repository. ISIC and the image providers do not
+- **Sample photos in `samples/`:** two unchanged ISIC 2020 photos, CC BY-NC 4.0. Credits are in
+  [samples/LICENSE.md](samples/LICENSE.md).
+
+Apart from those two photos and the older figures in `assets/`, no dataset images are in this
+repository, and neither is the patient table. ISIC and the image providers do not
 endorse this project.
 
 ---

@@ -17,6 +17,7 @@ from streamlit.testing.v1 import AppTest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import app
 import predict
 
 SKIPPED = {"venv310", ".git", "__pycache__", "roi_crops"}
@@ -141,6 +142,19 @@ class FrozenPipelineTests(unittest.TestCase):
             self.assertEqual((files_in(ROOT), files_in(folder)), before)
 
 
+class SampleFileTests(unittest.TestCase):
+    def test_only_the_two_approved_photos_are_included_with_credit(self):
+        folder = os.path.join(ROOT, "samples")
+        self.assertEqual(sorted(os.listdir(folder)), ["ISIC_0084395.jpg", "ISIC_2221217.jpg", "LICENSE.md"])
+        self.assertEqual(sorted(app.SAMPLES), ["ISIC_0084395", "ISIC_2221217"])
+        with open(os.path.join(folder, "LICENSE.md"), encoding="utf-8") as f:
+            licence = f.read()
+        for name, sample in app.SAMPLES.items():
+            self.assertIn(sample.credit, licence)
+            with predict.Image.open(os.path.join(folder, f"{name}.jpg")) as photo:
+                self.assertEqual(len(photo.getexif()), 0)  # no hidden camera or location details
+
+
 class AppPageTests(unittest.TestCase):
     def open_page(self) -> AppTest:
         page = AppTest.from_file(os.path.join(ROOT, "app.py"), default_timeout=120).run()
@@ -168,6 +182,9 @@ class AppPageTests(unittest.TestCase):
         labels = [box.label for box in self.open_page().selectbox]
         self.assertEqual(labels, ["Age (nearest 5)", "Sex", "Body site"])
 
+    def test_upload_is_the_default(self):
+        self.assertEqual(self.open_page().radio[0].value, "Upload my own photo")
+
     def test_result_wording_and_nothing_saved(self):
         page = self.open_page()
         before = files_in(ROOT)
@@ -181,6 +198,34 @@ class AppPageTests(unittest.TestCase):
                 self.assertNotIn("onfidence", text)
                 self.assertIn("age is treated as 50", text)
         self.assertEqual(files_in(ROOT), before)
+
+    def test_sample_fills_in_its_details_and_matches_the_published_result(self):
+        for name, wanted, details in (
+            ("ISIC_2221217", "Flagged for review", [75, "male", "torso"]),
+            ("ISIC_0084395", "Not flagged", [45, "female", "torso"]),
+        ):
+            with self.subTest(name):
+                page = self.open_page()
+                page.radio[0].set_value("Try a sample photo").run()
+                page.selectbox(key="sample").set_value(name).run()
+                self.assertEqual([page.selectbox(key=k).value for k in ("age", "sex", "site")], details)
+                self.assertEqual(len(page.file_uploader), 0)
+                before = files_in(ROOT)
+                page.button[0].click().run()
+                self.assertFalse(page.exception)
+                text = self.text(page)
+                self.assertIn(wanted, text)
+                self.assertIn("not a measure of accuracy", text)
+                self.assertIn("CC BY-NC 4.0", text)
+                self.assertIn(app.SAMPLES[name].credit, text)
+                self.assertEqual(files_in(ROOT), before)
+
+    def test_going_back_to_upload_clears_the_sample_details(self):
+        page = self.open_page()
+        page.radio[0].set_value("Try a sample photo").run()
+        page.radio[0].set_value("Upload my own photo").run()
+        self.assertEqual([page.selectbox(key=k).value for k in ("age", "sex", "site")], [None] * 3)
+        self.assertNotIn("not a measure of accuracy", self.text(page))
 
     def test_missing_answers_and_bad_photos_get_a_message(self):
         page = self.open_page()

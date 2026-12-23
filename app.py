@@ -3,7 +3,8 @@
 Photos are scored in memory by predict.py. This app writes no photo or result to disk.
 """
 import logging
-from typing import Optional
+from pathlib import Path
+from typing import NamedTuple, Optional
 
 import streamlit as st
 
@@ -13,6 +14,28 @@ LOGGER = logging.getLogger(__name__)
 
 UNKNOWN = "Unknown"
 AGES = [UNKNOWN, *range(15, 95, 5)]  # the frozen model was fitted on ages 15 to 90, in fives
+UPLOAD, TRY_SAMPLE = "Upload my own photo", "Try a sample photo"
+SAMPLE_DIR = Path(__file__).resolve().parent / "samples"
+
+
+class Sample(NamedTuple):
+    title: str
+    age: int
+    sex: str
+    site: str
+    credit: str  # the wording ISIC gives for this photo
+
+
+SAMPLES = {
+    "ISIC_2221217": Sample(
+        "ISIC_2221217 (labelled malignant)", 75, "male", "torso",
+        "Sydney Melanoma Diagnostic Center at Royal Prince Alfred Hospital, Pascale Guitera",
+    ),
+    "ISIC_0084395": Sample(
+        "ISIC_0084395 (labelled benign)", 45, "female", "torso",
+        "ViDIR Group, Department of Dermatology, Medical University of Vienna",
+    ),
+}
 NOT_A_DIAGNOSIS = (
     "**Research demo, not a diagnosis.** It can miss skin cancer and it raises many false "
     "alarms. If a mole worries you, or is new or changing, see a doctor, whatever this page says."
@@ -94,6 +117,50 @@ def show_unknown_note(pipeline: FrozenPipeline, age, sex, site) -> None:
         )
 
 
+def fill_in_details() -> None:
+    """Put the chosen sample's details in the form, or clear them for an upload."""
+    state = st.session_state
+    if state.source == TRY_SAMPLE:
+        state.sample = state.get("sample") or next(iter(SAMPLES))
+        sample = SAMPLES[state.sample]
+        state.age, state.sex, state.site = sample.age, sample.sex, sample.site
+    else:
+        state.age = state.sex = state.site = None
+
+
+def choose_sample() -> bytes:
+    """Let the visitor pick a sample photo, and show where it comes from."""
+    name = st.selectbox(
+        "Sample photo", list(SAMPLES), key="sample",
+        format_func=lambda key: SAMPLES[key].title, on_change=fill_in_details,
+    )
+    photo = (SAMPLE_DIR / f"{name}.jpg").read_bytes()
+    st.image(photo, width=220)
+    small_text(
+        st,
+        "**Chosen examples, not a measure of accuracy.** Both were picked because the app handles them "
+        "as expected, and they come from the photos used to choose the model.",
+    )
+    small_text(
+        st,
+        f"Photo: {SAMPLES[name].credit}, via the ISIC Archive (SIIM-ISIC 2020), "
+        "[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Resized for display.",
+    )
+    return photo
+
+
+def choose_upload() -> Optional[bytes]:
+    uploaded = st.file_uploader(
+        "Dermoscopic photo (JPG or PNG), with the lesion near the centre", type=["jpg", "jpeg", "png"]
+    )
+    small_text(
+        st,
+        "Use a close-up taken with a dermatoscope. The model has not learned ordinary phone photos. "
+        "Only the centre square is used. This app does not save your photo or the result.",
+    )
+    return None if uploaded is None else uploaded.getvalue()
+
+
 def main() -> None:
     st.set_page_config(page_title="MelaNet research demo", layout="centered")
     st.title("MelaNet: skin lesion research demo")
@@ -107,31 +174,29 @@ def main() -> None:
         st.stop()
 
     sexes, sites = pipeline.choices()
+    source = st.radio("Photo", [UPLOAD, TRY_SAMPLE], key="source", horizontal=True, on_change=fill_in_details)
+    if source == TRY_SAMPLE:
+        photo = choose_sample()  # outside the form, so the details change at once
     with st.form("details"):
-        uploaded = st.file_uploader(
-            "Dermoscopic photo (JPG or PNG), with the lesion near the centre",
-            type=["jpg", "jpeg", "png"],
-        )
-        small_text(
-            st,
-            "Use a close-up taken with a dermatoscope. The model has not learned ordinary phone photos. "
-            "Only the centre square is used. This app does not save your photo or the result.",
-        )
+        if source == UPLOAD:
+            photo = choose_upload()
         columns = st.columns(3)
-        age = columns[0].selectbox("Age (nearest 5)", AGES, index=None, placeholder="Choose")
-        sex = columns[1].selectbox("Sex", [UNKNOWN, *sexes], index=None, placeholder="Choose")
-        site = columns[2].selectbox("Body site", [UNKNOWN, *sites], index=None, placeholder="Choose")
+        age = columns[0].selectbox("Age (nearest 5)", AGES, index=None, placeholder="Choose", key="age")
+        sex = columns[1].selectbox("Sex", [UNKNOWN, *sexes], index=None, placeholder="Choose", key="sex")
+        site = columns[2].selectbox(
+            "Body site", [UNKNOWN, *sites], index=None, placeholder="Choose", key="site"
+        )
         submitted = st.form_submit_button("Check photo", type="primary")
 
     if submitted:
-        if uploaded is None:
+        if photo is None:
             st.error("Please add a photo first.")
         elif None in (age, sex, site):
             st.error("Please choose an age, sex and body site, or pick Unknown.")
         else:
             try:
                 with st.spinner("Checking the photo..."):
-                    result = pipeline.predict(uploaded.getvalue(), known(age), known(sex), known(site))
+                    result = pipeline.predict(photo, known(age), known(sex), known(site))
             except PhotoError as error:
                 st.error(str(error))
             except Exception:  # details go to the log, not to the visitor

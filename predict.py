@@ -53,7 +53,7 @@ SITE = "anatom_site_general_challenge"
 FIRST_SIZE = 384
 JPEG_QUALITY = 95
 MIN_SIDE = FIRST_SIZE  # smaller photos would have to be enlarged
-MAX_PIXELS = 30_000_000  # the largest ISIC 2020 photo has 24 million; limits memory use
+MAX_PIXELS = 25_000_000  # the largest ISIC 2020 photo has 24 million; limits memory use
 MAX_AGE = 120
 
 
@@ -84,12 +84,12 @@ def read_photo(data: bytes) -> np.ndarray:
     if min(width, height) < MIN_SIDE:
         raise PhotoError(f"The photo is too small. Each side needs at least {MIN_SIDE} pixels.")
     if width * height > MAX_PIXELS:
-        raise PhotoError("The photo is too large. Please use one under 30 megapixels.")
+        raise PhotoError("The photo is too large. Please use one under 25 megapixels.")
     try:
         opened.load()  # fails on a cut-off file, which OpenCV might fill with grey
     except Exception as error:
         raise PhotoError(unreadable) from error
-    opened.close()
+    del opened  # frees its copy of the pixels before OpenCV makes another
     # OpenCV's pixels are the ones used, as in training
     photo = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if photo is None:
@@ -179,6 +179,11 @@ class FrozenPipeline:
         self.classifier = self._load(
             classifier, read_checked(checkpoint, setup["sha256"]["image_model"])
         )
+        # Grad-CAM only needs gradients from the last block. Skipping the rest saves memory and
+        # gives the same heatmap.
+        for model in (self.unet, self.classifier):
+            model.requires_grad_(False)
+        self.classifier.features[-1].requires_grad_(True)
         # The fingerprint is checked first: opening an unknown joblib file could run code
         fitted = read_checked(FITTED_MODELS, setup["sha256"]["fitted_models"])
         self.combined = joblib.load(fitted)[self.main_model]
