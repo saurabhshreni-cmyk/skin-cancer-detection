@@ -31,7 +31,18 @@ This project presents an end-to-end deep learning pipeline for skin lesion analy
 - ROI-based and full-image prediction modes
 - Grad-CAM visualization
 - Real-time inference via Streamlit UI
-- Deployed and accessible online
+
+### Which model the app uses
+
+**The app does not use the models tested below.** `app.py` calls `predict.py`, which loads the
+original April 2026 classifiers:
+
+- `efficientnet_b0_roi_best.pth` (ROI mode, the default)
+- `efficientnet_b0_full_best.pth` (full-image mode)
+
+They were trained on an older split that mixed the same patients into training and validation,
+so there is no trustworthy score for them. The app uses a threshold of 0.5 and does not ask for
+age, sex or body site. The test results below do not describe its predictions.
 
 ---
 
@@ -46,63 +57,129 @@ This project presents an end-to-end deep learning pipeline for skin lesion analy
 - Input: dermoscopic images
 - Target: binary label (`0 = benign`, `1 = malignant`)
 - Used for classification models
+- 33,126 images from 2,056 patients, 584 of them malignant (1.76%)
+- Split by patient ID, so no ID appears in two sets (see [Image Audit](#image-audit) for one limit):
+
+| Split | Images | Patients | Malignant |
+|---|---|---|---|
+| Train | 23,193 | 1,443 | 411 |
+| Validation | 4,963 | 304 | 87 |
+| Test | 4,970 | 309 | 86 |
 
 ---
 
-## Results
+## Test Results
 
-| Model | Dice Score | ROC-AUC | Accuracy | Recall | F1 |
-|-------|------------|---------|----------|--------|----|
-| U-Net (Segmentation) | 0.85 | — | — | — | — |
-| ROI Classifier | — | 0.8746 | 0.8212 | 0.7521 | 0.1293 |
-| Full Image Classifier | — | **0.8793** | 0.8015 | 0.8034 | 0.1251 |
+The test patients were scored **once**, after the models and thresholds were frozen
+(`final_test_setup.json`). Brackets are 95% intervals from redrawing whole patients 1,000 times.
 
-## Key Observations
+| Model | ROC-AUC | PR-AUC | Recall | Precision |
+|---|---|---|---|---|
+| **Combined (main result):** image score + age, sex, body site | **0.838** (0.791–0.884) | **0.158** (0.099–0.242) | **80.2%** (71.4–88.5%) | **4.6%** (3.5–6.0%) |
+| Image model only | 0.840 (0.800–0.882) | 0.165 (0.103–0.251) | 83.7% (75.6–90.7%) | 4.4% (3.4–5.7%) |
+| Metadata only | 0.655 (0.583–0.728) | 0.046 (0.027–0.093) | 70.9% (60.6–81.5%) | 2.4% (1.7–3.3%) |
 
-- Full-image model marginally outperforms ROI model on AUC (0.8793 vs 0.8746).
-- ROI model provides better Grad-CAM focus, with activations concentrated around lesion interior.
-- Low precision on both models is expected due to severe class imbalance (~98% benign in ISIC 2020).
-- A fixed threshold of 0.5 on imbalanced data improves recall at the cost of precision, which is acceptable for screening-focused setups.
+At the frozen threshold of 0.013777:
+
+| Combined model | Predicted benign | Predicted malignant |
+|---|---|---|
+| **Actually benign** | 3,461 | 1,423 |
+| **Actually malignant** | 17 | 69 |
+
+**What this shows**
+
+- **Adding metadata did not help on test patients.** The combined model was chosen on validation,
+  so it stays the main result, but the image model alone did just as well. The PR-AUC difference
+  is −0.007 (−0.049 to 0.039), which is effectively a tie.
+- **The image carries most of the signal.** Both models that use it clearly beat metadata alone.
+- **It is not ready for clinical use.** It missed 17 of 86 malignant images, and only about 1 in 22
+  flagged images was malignant.
+- PR-AUC looks low because only 1.7% of images are malignant. Random guessing would score about 0.017.
 
 ---
 
-## Note on Metrics
+## Validation Results
 
-- **ROC-AUC (~0.88)** is the primary metric (threshold-independent ranking quality).
-- **Precision is low (~0.07)** due to the extreme 98:2 class imbalance at threshold 0.5.
-- The model separates classes reasonably; threshold calibration is required for deployment.
+Used to choose the models and threshold, so these are **not** the final scores and are slightly
+optimistic.
+
+| Model | Validation ROC-AUC | Validation PR-AUC |
+|---|---|---|
+| Image model v1 (learning rate 0.0003) | 0.858 | 0.114 |
+| Image model v2 (learning rate 0.00003), chosen | 0.818 | 0.137 |
+| Metadata only, logistic regression (cross-validated) | 0.745 | 0.066 |
+| Combined, logistic regression (cross-validated), chosen | 0.846 | 0.139 |
+
+The U-Net reached a Dice score of about 0.85 on its ISIC 2018 validation images. That figure comes
+from the original training run, has no saved log, and was not re-measured.
+
+---
+
+## How the Evaluation Was Fixed
+
+The first version split the data by image. Rebuilding that split showed that about 99.8% of
+validation patients also had images in training, so its scores were unreliable and have been removed.
+The current version:
+
+- splits by patient, with a test that fails if a patient is in two sets
+- corrects class imbalance once (weighted sampler), not twice
+- picks the best epoch by validation PR-AUC
+- fits nothing on test patients and refuses to run the final test twice
+
+ROI crops and full images have not been compared on the patient-level split, so this project makes no
+claim about which is better.
+
+---
+
+## Image Audit
+
+`audit_images.py` checked all 33,126 original ISIC 2020 photos. It changed no model, split or score.
+
+**Files**
+
+- The metadata, the split file, the originals and the 224x224 copies used by this project all name
+  the same 33,126 images. No photo is damaged.
+- The 224x224 copies are centre crops, so the outer edges of most photos were cut off before
+  training (about a third of the width in a typical photo). The ROI crops were made from these copies.
+
+**Duplicates**
+
+| Finding | Pairs | Cross train/validation/test |
+|---|---|---|
+| Identical files on ISIC's official list | 425 | 0 |
+| Identical files **not** on the list | 8 | 0 |
+| Practically identical, not on the list | 1 | 0 |
+| Same patient, overlapping or repeat photos of the same skin (automatic match) | 92 | 0 |
+| Same lesion under **two different patient IDs** (confirmed by eye) | 10 | 0 |
+
+- **Five people seem to have two patient IDs each.** Their photos show the same lesions, and age and
+  sex agree. All ten IDs are in the training set, so they do not affect the validation or test scores.
+- **No duplicate was found across train, validation and test.** The strongest matches between
+  different patients were checked by eye. The ones that crossed sets shared only the printed ruler,
+  hairs or a similar-looking mole.
+
+**Limits**
+
+- This does not prove that no duplicates remain. On 240 photos edited on purpose (cropped, turned,
+  mirrored or darkened), the search recognised 66-95% automatically, depending on the edit, and
+  78-97% when pairs marked "check by eye" are included.
+- It is weaker at finding a *new* photo of the same lesion taken at another time, so other people
+  with two IDs could remain, including across sets.
+- Only the strongest matches were checked by eye, by an AI assistant and not by a dermatologist.
+- The duplicates were left in the data, so those images count twice within their own set.
+
+---
 
 ### Future Improvements
 
-- Threshold calibration to clinical sensitivity targets
-- K-fold cross-validation
+- Retrain the full-image model on the patient-level split and compare it with ROI crops
+- Switch the app to a model trained on the patient-level split
+- Reduce overfitting in the image model
+- Merge the patient IDs that belong to one person before making any new split
+- Keep the whole photo instead of a centre crop
 - Attention U-Net / DeepLabV3+ for stronger segmentation
 - Test-time augmentation and model ensembling
 - External dataset validation
-
----
-
-## Visual Results
-
-### ROC Curve
-
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/roc_curve_roi.png" width="400">
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/roc_curve_full.png" width="400">
-
-### Precision-Recall Curve
-
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/pr_curve_roi.png" width="400">
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/pr_curve_full.png" width="400">
-
-### Confusion Matrix
-
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/confusion_matrix_roi.png" width="400">
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/confusion_matrix_full.png" width="400">
-
-### Grad-CAM Visualization
-
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/gradcam_roi.png" width="400">
-<img src="https://raw.githubusercontent.com/saurabhshreni-cmyk/skin-cancer-detection/main/assets/gradcam_full.png" width="400">
 
 ---
 
@@ -114,6 +191,9 @@ cd skin-cancer-detection
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+Model weights are not stored in this repository. The app needs `unet_best.pth` and the two
+classifier files named above in `checkpoints/`.
 
 ---
 
@@ -138,10 +218,20 @@ skin-cancer-detection/
 ├── model_unet.py                         # U-Net model (segmentation)
 ├── train_segmentation.py                 # Train segmentation model
 ├── train_classification.py               # Train classification model
-├── generate_evaluation_plots.py          # Generate ROC/PR/CM/Grad-CAM plots
+├── audit_metadata.py                     # Metadata report and patient-overlap check
+├── audit_images.py                       # Damaged-photo and duplicate check
+├── make_patient_split.py                 # 70/15/15 split by patient
+├── metadata_baseline.py                  # Age, sex and body site only
+├── compare_validation.py                 # Image model vs metadata, validation only
+├── combined_model.py                     # Image score + metadata, validation only
+├── freeze_final_model.py                 # Fit once on validation and freeze
+├── final_test.py                         # The one-time final test
+├── final_test_setup.json                 # Frozen thresholds and file fingerprints
+├── tests/                                # Automated tests
+├── generate_evaluation_plots.py          # Validation ROC/PR/CM/Grad-CAM plots
 ├── requirements.txt                      # Dependencies
 ├── checkpoints/                          # Saved model weights (.pth)
-├── assets/                               # Images used in README (GitHub-visible)
+├── assets/                               # Figures from the first version (old image-level split)
 └── outputs/                              # Generated results (usually ignored in Git)
 ```
 
@@ -152,7 +242,7 @@ skin-cancer-detection/
 - Python 3.10
 - PyTorch 2.2, Torchvision
 - OpenCV, Albumentations
-- NumPy, Pandas, Scikit-learn
+- NumPy, Pandas, Scikit-learn, XGBoost
 - Matplotlib, Seaborn
 - Streamlit
 

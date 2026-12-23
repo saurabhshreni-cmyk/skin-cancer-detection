@@ -62,44 +62,61 @@ def _resolve_image_path(root_dir: str, image_id: str) -> Optional[str]:
     return None
 
 
+def load_isic2020_table(csv_path: str) -> pd.DataFrame:
+    """Read an ISIC 2020 CSV. The official file calls the ID column 'image_name';
+    this project calls it 'isic_id', so rename it here in one place."""
+    if not os.path.isfile(csv_path):
+        raise FileNotFoundError(f"CSV not found: {csv_path}")
+
+    df = pd.read_csv(csv_path)
+    if "isic_id" not in df.columns:
+        df = df.rename(columns={"image_name": "isic_id"})
+    for column in ("isic_id", "target"):
+        if column not in df.columns:
+            raise ValueError(f"Expected '{column}' column in classification CSV")
+    return df
+
+
 def build_isic2020_records(
     csv_path: str,
     image_root: str,
     use_crops: bool = False,
     crop_root: Optional[str] = None,
+    split: Optional[str] = None,
 ) -> List[Dict]:
-    if not os.path.isfile(csv_path):
-        raise FileNotFoundError(f"CSV not found: {csv_path}")
-    if not os.path.isdir(image_root):
-        raise FileNotFoundError(f"Image root not found: {image_root}")
-
-    df = pd.read_csv(csv_path)
-    if "isic_id" not in df.columns:
-        raise ValueError("Expected 'isic_id' column in classification CSV")
-    if "target" not in df.columns:
-        raise ValueError("Expected 'target' column in classification CSV")
+    """List the images to use. If split is given ('train', 'val' or 'test'), rows from
+    the other splits are dropped first, so their images are never looked for."""
+    df = load_isic2020_table(csv_path)
+    if split is not None:
+        if "split" not in df.columns:
+            raise ValueError(f"No 'split' column in {csv_path}")
+        df = df[df["split"] == split]
+        if df.empty:
+            raise ValueError(f"No rows for split '{split}' in {csv_path}")
+    if use_crops and crop_root is None:
+        raise ValueError("crop_root is required when use_crops=True")
+    # Only check the folder that is used, so ROI crops work without the external drive
+    folder = crop_root if use_crops else image_root
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(f"Image folder not found: {folder}")
 
     records: List[Dict] = []
     missing_count = 0
     for _, row in df.iterrows():
         image_id = str(row["isic_id"])
         label = int(row["target"])
-        if use_crops:
-            if crop_root is None:
-                raise ValueError("crop_root is required when use_crops=True")
-            image_path = _resolve_image_path(crop_root, image_id)
-        else:
-            image_path = _resolve_image_path(image_root, image_id)
+        image_path = _resolve_image_path(folder, image_id)
         if image_path is None:
             missing_count += 1
             continue
         records.append({"isic_id": image_id, "image_path": image_path, "label": label})
 
     LOGGER.info(
-        "ISIC2020 records loaded: %d | missing images skipped: %d | use_crops=%s",
+        "ISIC2020 records loaded: %d | missing images skipped: %d | use_crops=%s | split=%s",
         len(records),
         missing_count,
         use_crops,
+        split,
     )
     return records
 
