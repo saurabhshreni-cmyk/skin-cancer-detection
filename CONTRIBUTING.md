@@ -9,7 +9,7 @@ Thank you for your interest in contributing to this project.
    - `git checkout -b feature/short-description`
 3. Create and activate a virtual environment.
 4. Install dependencies:
-   - `pip install -r requirements.txt`
+   - `pip install -r requirements-train.txt`
 
 ## Development Guidelines
 

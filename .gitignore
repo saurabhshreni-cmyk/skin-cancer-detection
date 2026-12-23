@@ -52,7 +52,12 @@ datasets/
 *.pth
 *.pt
 *.ckpt
-checkpoints/
+checkpoints/*
+# Only the three frozen files the app needs (see checkpoints/LICENSE.md)
+!checkpoints/LICENSE.md
+!checkpoints/unet_best.pth
+!checkpoints/efficientnet_b0_roi_patient_split_v2_lowlr.pth
+!checkpoints/final_models_v1.joblib
 
 # -----------------------------
 # Outputs

@@ -4,7 +4,7 @@
 👉 [https://skin-cancer-detection-saurabh.streamlit.app](https://skin-cancer-detection-saurabh.streamlit.app)
 
 ![Python](https://img.shields.io/badge/Python-3.10-blue)
-![PyTorch](https://img.shields.io/badge/PyTorch-2.2-red)
+![PyTorch](https://img.shields.io/badge/PyTorch-2.5-red)
 ![Dataset](https://img.shields.io/badge/Dataset-ISIC-green)
 ![Streamlit](https://img.shields.io/badge/Streamlit-Deployed-success)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
@@ -27,22 +27,32 @@ This project presents an end-to-end deep learning pipeline for skin lesion analy
 
 ## Demo Features
 
-- Upload dermoscopic image (JPG/PNG)
-- ROI-based and full-image prediction modes
-- Grad-CAM visualization
-- Real-time inference via Streamlit UI
+- Upload a dermoscopic photo (JPG or PNG) and choose age, sex and body site, or "Unknown"
+- Or choose **Try a sample photo**: two ISIC validation photos with their details filled in. They are
+  chosen examples, not a measure of accuracy
+- Shows **flagged for review** or **not flagged**, with a Grad-CAM heatmap
+- Photos and results are handled in memory and are not saved by the app
+
+**This is a research demo, not a diagnosis.**
 
 ### Which model the app uses
 
-**The app does not use the models tested below.** `app.py` calls `predict.py`, which loads the
-original April 2026 classifiers:
+The app uses the frozen setup from the final test (`final_test_setup.json`): U-Net crop, image model
+v2, then the combined logistic regression with a threshold of 0.013777. It checks the fingerprint of
+each model file before loading it.
 
-- `efficientnet_b0_roi_best.pth` (ROI mode, the default)
-- `efficientnet_b0_full_best.pth` (full-image mode)
+Photos are prepared exactly like the training images: centre square, 384x384, JPEG, 224x224, JPEG.
+On 60 validation photos (`check_app_scores.py`), the prepared picture and the lesion crop matched the
+training files pixel for pixel, and all 60 got the same flag. Combined scores differed by at most
+0.0011, because the app uses the CPU and the saved scores came from the GPU's faster, less exact mode.
 
-They were trained on an older split that mixed the same patients into training and validation,
-so there is no trustworthy score for them. The app uses a threshold of 0.5 and does not ask for
-age, sex or body site. The test results below do not describe its predictions.
+Limits to know about:
+
+- **Unknown age or sex:** the model fills in 50 years and male. It never saw missing ages or sexes when
+  it was fitted, so this is a guess. Missing body sites were in its data.
+- **Ages 15 to 90** are offered, because those are the ages it was fitted on.
+- It has only learned dermoscopic photos, not ordinary phone photos.
+- The final test scored saved crops from ISIC 2020. Other cameras and clinics may give worse results.
 
 ---
 
@@ -173,7 +183,6 @@ claim about which is better.
 ### Future Improvements
 
 - Retrain the full-image model on the patient-level split and compare it with ROI crops
-- Switch the app to a model trained on the patient-level split
 - Reduce overfitting in the image model
 - Merge the patient IDs that belong to one person before making any new split
 - Keep the whole photo instead of a centre crop
@@ -192,18 +201,23 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Model weights are not stored in this repository. The app needs `unet_best.pth` and the two
-classifier files named above in `checkpoints/`.
+Use Python 3.10, 3.11 or 3.12. The three model files the app needs are in `checkpoints/`.
+`requirements.txt` is for the app only. For training and the other scripts, install
+`requirements-train.txt`.
+
+**Streamlit Community Cloud:** choose Python 3.10, 3.11 or 3.12 in the advanced settings. The pinned
+PyTorch version is not available for newer ones. In a clean install on Windows, the app used about
+550 MB of memory and peaked at about 700 MB on a 24-megapixel photo. Linux servers may differ.
 
 ---
 
 ## Inference (CLI)
 
 ```bash
-python predict.py --image_path "path/to/image.jpg" --mode both
+python predict.py --image_path "path/to/image.jpg" --age 50 --sex female --site torso
 ```
 
-Modes: `roi` | `full` | `both`
+Leave out `--age`, `--sex` or `--site` if unknown. Nothing is saved.
 
 ---
 
@@ -212,7 +226,8 @@ Modes: `roi` | `full` | `both`
 ```text
 skin-cancer-detection/
 ├── app.py                                # Streamlit web app
-├── predict.py                            # Inference script
+├── predict.py                            # Scores one photo with the frozen setup
+├── check_app_scores.py                   # Compares the app with saved validation scores
 ├── config.py                             # Configuration settings
 ├── dataset.py                            # Dataset loader
 ├── model_unet.py                         # U-Net model (segmentation)
@@ -227,10 +242,12 @@ skin-cancer-detection/
 ├── freeze_final_model.py                 # Fit once on validation and freeze
 ├── final_test.py                         # The one-time final test
 ├── final_test_setup.json                 # Frozen thresholds and file fingerprints
+├── samples/                              # Two ISIC photos for the demo, with credits
 ├── tests/                                # Automated tests
 ├── generate_evaluation_plots.py          # Validation ROC/PR/CM/Grad-CAM plots
-├── requirements.txt                      # Dependencies
-├── checkpoints/                          # Saved model weights (.pth)
+├── requirements.txt                      # Pinned versions for the app
+├── requirements-train.txt                # Dependencies for training and the other scripts
+├── checkpoints/                          # The three model files the app needs, and their licence
 ├── assets/                               # Figures from the first version (old image-level split)
 └── outputs/                              # Generated results (usually ignored in Git)
 ```
@@ -240,11 +257,31 @@ skin-cancer-detection/
 ## Technologies Used
 
 - Python 3.10
-- PyTorch 2.2, Torchvision
+- PyTorch 2.5, Torchvision
 - OpenCV, Albumentations
 - NumPy, Pandas, Scikit-learn, XGBoost
 - Matplotlib, Seaborn
 - Streamlit
+
+---
+
+## Data Credits and Licence
+
+- **Code:** MIT licence.
+- **Model files in `checkpoints/`:** [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/),
+  **non-commercial use only**, because they were trained on ISIC 2020 data under that licence. Full
+  credits are in [checkpoints/LICENSE.md](checkpoints/LICENSE.md).
+- **ISIC 2020:** International Skin Imaging Collaboration. SIIM-ISIC 2020 Challenge Dataset.
+  https://doi.org/10.34970/2020-ds01 (2020). CC BY-NC 4.0.
+- **ISIC 2018:** Codella et al., https://arxiv.org/abs/1902.03368, and Tschandl et al.,
+  https://doi.org/10.1038/sdata.2018.161.
+
+- **Sample photos in `samples/`:** two unchanged ISIC 2020 photos, CC BY-NC 4.0. Credits are in
+  [samples/LICENSE.md](samples/LICENSE.md).
+
+Apart from those two photos and the older figures in `assets/`, no dataset images are in this
+repository, and neither is the patient table. ISIC and the image providers do not
+endorse this project.
 
 ---
 
