@@ -65,3 +65,8 @@ outputs/*
 !outputs/reports/**
 
 outputs/
+
+# -----------------------------
+# Private study notes
+# -----------------------------
+interview_notes/
